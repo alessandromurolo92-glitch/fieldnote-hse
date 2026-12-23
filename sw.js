@@ -1,11 +1,13 @@
-const CACHE_NAME = 'fieldnote-hse-v3';
+const CACHE_NAME = 'fieldnote-hse-v5';
 const CACHE_PREFIX = 'fieldnote-hse-';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
-  './styles.css'
+  './styles.css',
+  './app.js',
+  './sw.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -23,9 +25,8 @@ self.addEventListener('activate', (event) => {
         keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       )
-    )
+    ).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
