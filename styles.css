@@ -340,6 +340,9 @@ textarea.form-control{min-height:5rem;resize:vertical}
 .empty-state-icon{display:grid;width:3rem;height:3rem;place-items:center;border-radius:1rem;background:#ecf8ef;color:#118A30;font-size:1.8rem}
 .modal-backdrop{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:1rem;background:rgba(2,6,23,.72);backdrop-filter:blur(4px)}
 .modal-card{width:min(100%,30rem);padding:1.1rem}
+.confirm-card{display:grid;gap:.8rem}
+.confirm-message{color:#334155;font-size:.9rem;line-height:1.5}
+.report-format-actions{display:grid;gap:.55rem}
 .modal-form{display:grid;gap:1rem;margin-top:1rem}
 .modal-actions{display:flex;justify-content:flex-end;gap:.6rem;padding-top:.2rem}
 .storage-error{margin-bottom:1rem;padding:.8rem 1rem;border:1px solid #fecaca;border-radius:.75rem;background:#fef2f2;color:#991b1b;font-size:.85rem}

@@ -25,7 +25,7 @@
                 </div>
             </div>
             <div class="header-actions">
-                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.6</span>
+                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.7</span>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
             </div>
@@ -42,9 +42,9 @@
                     <p class="muted-text">Raccogli dati, note, coordinate e foto anche senza connessione.</p>
                 </div>
                 <div class="home-actions">
-                    <button id="btnBackupJson" class="button-secondary" type="button">Backup JSON (Tutti)</button>
+                    <button id="btnBackupJson" class="button-secondary" type="button">Salva backup completo</button>
                     <label class="button-secondary json-import-picker">
-                        Importa JSON
+                        Carica backup / file
                         <input id="importJsonInput" class="hidden" type="file" accept="application/json,.json">
                     </label>
                     <button id="btnNewSurvey" class="button-primary" type="button">+ Nuovo sopralluogo</button>
@@ -98,11 +98,10 @@
                 </div>
             </section>
             <div class="survey-actions">
-                <button id="btnExportCsv" class="button-secondary" type="button">Esporta CSV</button>
-                <button id="btnExportZip" class="button-primary" type="button">Esporta pacchetto (.zip)</button>
-                <button id="btnExportJson" class="button-secondary" type="button">Esporta JSON</button>
-                <button id="btnPrintReport" class="button-secondary" type="button">Report / PDF</button>
-                <button id="btnArchiveSurvey" class="button-secondary" type="button">Archivia / Chiudi</button>
+                <button id="btnExportData" class="button-primary" type="button">Esporta Dati</button>
+                <button id="btnExportJson" class="button-secondary" type="button">Copia per PC (.json)</button>
+                <button id="btnExportReport" class="button-secondary" type="button">Esporta Report</button>
+                <button id="btnArchiveSurvey" class="button-secondary" type="button">Sposta in Archivio</button>
             </div>
 
             <div class="section-heading points-heading">
@@ -146,6 +145,29 @@
                     <button type="submit" class="button-primary">Crea sopralluogo</button>
                 </div>
             </form>
+        </section>
+    </div>
+
+    <div id="confirmActionModal" class="hidden modal-backdrop" role="presentation">
+        <section class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirmActionTitle" aria-describedby="confirmActionMessage">
+            <h2 id="confirmActionTitle" class="section-title">Conferma operazione</h2>
+            <p id="confirmActionMessage" class="confirm-message"></p>
+            <div class="modal-actions">
+                <button id="btnCancelAction" class="button-secondary" type="button">Annulla</button>
+                <button id="btnConfirmAction" class="button-primary" type="button">Conferma</button>
+            </div>
+        </section>
+    </div>
+
+    <div id="reportFormatModal" class="hidden modal-backdrop" role="presentation">
+        <section class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="reportFormatTitle">
+            <h2 id="reportFormatTitle" class="section-title">Scegli il formato del report</h2>
+            <p class="muted-text">Puoi stampare o salvare in PDF, oppure scaricare un documento modificabile.</p>
+            <div class="report-format-actions">
+                <button id="btnReportPrint" class="button-primary" type="button">PDF / Stampa</button>
+                <button id="btnReportDoc" class="button-secondary" type="button">Documento editabile (.doc)</button>
+                <button id="btnCancelReport" class="button-secondary" type="button">Annulla</button>
+            </div>
         </section>
     </div>
 

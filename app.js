@@ -33,6 +33,8 @@
     let lastEasterEggMessage = null;
     let versionTapCount = 0;
     let lastVersionTapAt = 0;
+    let confirmationResolver = null;
+    let reportFormatResolver = null;
     const saveTimers = new Map();
     const photoUrls = new Map();
 
@@ -185,6 +187,42 @@
             toast.classList.add('hidden');
             toast.classList.remove('easter-egg-toast');
         }, duration);
+    }
+
+    function confirmAction(message, title = 'Conferma operazione') {
+        if (confirmationResolver) confirmationResolver(false);
+        $('confirmActionTitle').textContent = title;
+        $('confirmActionMessage').textContent = message;
+        $('confirmActionModal').classList.remove('hidden');
+        $('btnConfirmAction').focus();
+        return new Promise((resolve) => {
+            confirmationResolver = resolve;
+        });
+    }
+
+    function resolveActionConfirmation(confirmed) {
+        if (!confirmationResolver) return;
+        const resolve = confirmationResolver;
+        confirmationResolver = null;
+        $('confirmActionModal').classList.add('hidden');
+        resolve(confirmed);
+    }
+
+    function chooseReportFormat() {
+        if (reportFormatResolver) reportFormatResolver(null);
+        $('reportFormatModal').classList.remove('hidden');
+        $('btnReportPrint').focus();
+        return new Promise((resolve) => {
+            reportFormatResolver = resolve;
+        });
+    }
+
+    function resolveReportFormat(format) {
+        if (!reportFormatResolver) return;
+        const resolve = reportFormatResolver;
+        reportFormatResolver = null;
+        $('reportFormatModal').classList.add('hidden');
+        resolve(format);
     }
 
     function nextEasterEggMessage() {
@@ -552,7 +590,7 @@
         $('homeView').classList.toggle('hidden', showSurvey);
         $('surveyView').classList.toggle('hidden', !showSurvey);
         $('btnBack').classList.toggle('hidden', !showSurvey);
-        $('btnExportCsv').classList.toggle('hidden', !showSurvey);
+        $('btnExportData').classList.toggle('hidden', !showSurvey);
         $('btnDeleteSurvey').classList.toggle('hidden', !showSurvey);
     }
 
@@ -608,7 +646,7 @@
         $('editorTitle').textContent = survey.name || 'Sopralluogo senza nome';
         updateSurveyCategoryStyle(survey.category);
         updateExportBadge(survey);
-        $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Archivia / Chiudi';
+        $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Sposta in Archivio';
         setView(true);
         renderPoints();
         window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1033,7 +1071,18 @@
         const blob = new Blob([buildSurveyCsv(survey)], { type: 'text/csv;charset=utf-8' });
         return markSurveysExported([survey]).then(() => {
             downloadBlob(blob, `${sanitizeSegment(survey.name)}.csv`);
+            showToast('Tabella CSV scaricata');
         });
+    }
+
+    async function exportSurveyData() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        if ((survey.points || []).some((point) => (point.photos || []).length > 0)) {
+            await exportSurveyZip();
+        } else {
+            await exportSurveyCsv();
+        }
     }
 
     function crc32(bytes) {
@@ -1329,20 +1378,20 @@
         showToast(`${imported.length} ${imported.length === 1 ? 'sopralluogo importato' : 'sopralluoghi importati/aggiornati'}`);
     }
 
-    function renderPrintReport(survey) {
+    async function buildReportMarkup(survey, photoSource) {
         const category = survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente';
         const categoryClass = survey.category === 'sicurezza' ? 'report-safety' : 'report-environment';
-        const points = (survey.points || []).map((point) => {
+        const points = await Promise.all((survey.points || []).map(async (point) => {
             const counters = (point.counters || [])
                 .map((counter) => `${escapeHtml(counter.name || 'Contatore')}: ${Number(counter.value) || 0}`)
                 .join('; ') || '—';
             const measure = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ') || '—';
-            const photos = (point.photos || []).map((photo) => `
+            const photos = await Promise.all((point.photos || []).map(async (photo) => `
                 <figure class="report-photo">
-                    <img src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
+                    <img src="${escapeHtml(await photoSource(photo))}" alt="${escapeHtml(photo.name)}">
                     <figcaption>${escapeHtml(photo.name)}</figcaption>
                 </figure>
-            `).join('');
+            `));
             return `
                 <article class="report-point ${survey.category === 'sicurezza' ? 'report-point-safety' : 'report-point-environment'}">
                     <h3>${escapeHtml(point.code || 'Elemento')}</h3>
@@ -1354,26 +1403,67 @@
                         <tr><th>Valore / unità</th><td>${escapeHtml(measure)}</td></tr>
                         <tr><th>Note</th><td>${escapeHtml(point.note || '—')}</td></tr>
                     </tbody></table>
-                    ${photos ? `<div class="report-photos">${photos}</div>` : ''}
+                    ${photos.length ? `<div class="report-photos">${photos.join('')}</div>` : ''}
                 </article>
             `;
-        }).join('');
-        $('printReport').innerHTML = `
+        }));
+        return `
             <header class="report-header ${categoryClass}">
                 <h1>${escapeHtml(survey.name || 'Sopralluogo senza nome')}</h1>
                 <p><strong>${category}</strong> · ${escapeHtml(survey.date || '—')}</p>
                 ${survey.notes ? `<p class="report-notes">${escapeHtml(survey.notes)}</p>` : ''}
             </header>
             <h2>Elementi / rilievi</h2>
-            ${points || '<p>Nessun elemento registrato.</p>'}
+            ${points.join('') || '<p>Nessun elemento registrato.</p>'}
         `;
     }
 
-    function printSurveyReport() {
+    async function printSurveyReport() {
         const survey = getCurrentSurvey();
         if (!survey) return;
-        renderPrintReport(survey);
+        $('printReport').innerHTML = await buildReportMarkup(survey, async (photo) => photoObjectUrl(photo));
         window.print();
+    }
+
+    async function exportSurveyDoc() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        const markup = await buildReportMarkup(survey, async (photo) => {
+            const base64 = await blobToBase64(photo.blob);
+            return `data:${photo.blob.type || 'image/jpeg'};base64,${base64}`;
+        });
+        const documentHtml = `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(survey.name || 'Report sopralluogo')}</title>
+<style>
+body{font-family:Arial,sans-serif;color:#17202a;margin:24px}
+h1,h2,h3{margin:0 0 10px}
+h2{margin-top:22px}
+.report-header{padding:14px;border:2px solid #118A30;margin-bottom:18px}
+.report-header.report-safety{border-color:#d97706;color:#92400e}
+.report-header.report-environment{border-color:#118A30;color:#166534}
+.report-notes{color:#17202a;white-space:pre-wrap}
+.report-point{border:1px solid #d1d5db;padding:12px;margin:0 0 14px;page-break-inside:avoid}
+.report-point-environment{border-left:4px solid #118A30}
+.report-point-safety{border-left:4px solid #d97706}
+.report-table{width:100%;border-collapse:collapse}
+.report-table th,.report-table td{border:1px solid #cbd5e1;padding:6px;text-align:left;vertical-align:top}
+.report-table th{width:27%;background:#f1f5f9}
+.report-photos{margin-top:10px}
+.report-photo{display:inline-block;width:210px;max-width:48%;margin:0 10px 10px 0;vertical-align:top;page-break-inside:avoid}
+.report-photo img{display:block;width:100%;height:auto;max-height:180px;object-fit:contain}
+.report-photo figcaption{font-size:11px;overflow-wrap:anywhere}
+</style>
+</head>
+<body><main class="report-document">${markup}</main></body>
+</html>`;
+        downloadBlob(
+            new Blob(['\uFEFF', documentHtml], { type: 'application/msword' }),
+            `${sanitizeSegment(survey.name)}_Report.doc`
+        );
+        showToast('Documento editabile scaricato');
     }
 
     async function toggleSurveyArchive() {
@@ -1526,9 +1616,12 @@
             await saveSurvey(survey);
             renderPoints();
         } else if (action === 'download-photo') {
-            const point = findPoint(getCurrentSurvey(), pointId);
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
             const photo = point?.photos.find((item) => item.id === button.dataset.photoId);
-            if (photo) downloadBlob(photo.blob, sanitizePhotoFilename(photo.name));
+            if (photo && await confirmAction(`Vuoi scaricare la foto "${photo.name}"?`, 'Conferma download')) {
+                downloadBlob(photo.blob, sanitizePhotoFilename(photo.name));
+            }
         }
     }
 
@@ -1566,29 +1659,91 @@
             .catch((error) => reportError('Salvataggio prima del rientro non riuscito', error));
     });
     $('btnAddPoint').addEventListener('click', addPoint);
-    $('btnExportCsv').addEventListener('click', () => {
-        flushPendingSaves()
-            .then(exportSurveyCsv)
-            .catch((error) => reportError('Esportazione CSV non riuscita', error));
+    $('btnExportData').addEventListener('click', async () => {
+        try {
+            await flushPendingSaves();
+            const survey = getCurrentSurvey();
+            if (!survey) return;
+            const photoCount = (survey.points || []).reduce((total, point) => total + (point.photos || []).length, 0);
+            const message = photoCount
+                ? `Sono presenti ${photoCount} foto: vuoi scaricare il pacchetto .zip (Tabella + Foto)?`
+                : 'Nessuna foto presente: vuoi scaricare solo la tabella .csv?';
+            if (await confirmAction(message, 'Conferma esportazione dati')) await exportSurveyData();
+        } catch (error) {
+            reportError('Esportazione dati non riuscita', error);
+        }
     });
-    $('btnExportZip').addEventListener('click', () => {
-        flushPendingSaves()
-            .then(exportSurveyZip)
-            .catch((error) => reportError('Creazione pacchetto ZIP non riuscita', error));
+    $('btnExportJson').addEventListener('click', async () => {
+        try {
+            await flushPendingSaves();
+            const survey = getCurrentSurvey();
+            if (survey && await confirmAction(`Vuoi scaricare una copia completa del sopralluogo "${survey.name}" in formato JSON, incluse le foto?`)) {
+                await exportSurveyJson();
+            }
+        } catch (error) {
+            reportError('Esportazione JSON non riuscita', error);
+        }
     });
-    $('btnExportJson').addEventListener('click', () => {
-        flushPendingSaves()
-            .then(exportSurveyJson)
-            .catch((error) => reportError('Esportazione JSON non riuscita', error));
+    $('btnBackupJson').addEventListener('click', async () => {
+        try {
+            await flushPendingSaves();
+            if (await confirmAction(`Vuoi scaricare un backup completo in JSON di tutti i ${surveys.length} sopralluoghi, incluse le foto?`)) {
+                await exportAllSurveysJson();
+            }
+        } catch (error) {
+            reportError('Backup JSON non riuscito', error);
+        }
     });
-    $('btnBackupJson').addEventListener('click', () => {
-        exportAllSurveysJson()
-            .catch((error) => reportError('Backup JSON non riuscito', error));
+    $('btnArchiveSurvey').addEventListener('click', async () => {
+        try {
+            await flushPendingSaves();
+            const survey = getCurrentSurvey();
+            if (!survey) return;
+            const restoring = Boolean(survey.archivedAt);
+            const message = restoring
+                ? `Vuoi ripristinare "${survey.name}" tra i sopralluoghi attivi?`
+                : `Vuoi spostare "${survey.name}" in Archivio?`;
+            if (await confirmAction(message, restoring ? 'Conferma ripristino' : 'Conferma archiviazione')) {
+                await toggleSurveyArchive();
+            }
+        } catch (error) {
+            reportError('Aggiornamento archivio non riuscito', error);
+        }
     });
-    $('btnArchiveSurvey').addEventListener('click', () => {
-        toggleSurveyArchive().catch((error) => reportError('Aggiornamento archivio non riuscito', error));
+    $('btnExportReport').addEventListener('click', async () => {
+        try {
+            await flushPendingSaves();
+            const survey = getCurrentSurvey();
+            if (!survey) return;
+            const format = await chooseReportFormat();
+            if (!format) return;
+            const isPrint = format === 'print';
+            const message = isPrint
+                ? `Vuoi aprire il report di "${survey.name}" per stamparlo o salvarlo in PDF?`
+                : `Vuoi scaricare il report di "${survey.name}" come documento editabile .doc, con le foto incorporate?`;
+            if (!await confirmAction(message, 'Conferma esportazione report')) return;
+            if (isPrint) await printSurveyReport();
+            else await exportSurveyDoc();
+        } catch (error) {
+            reportError('Esportazione report non riuscita', error);
+        }
     });
-    $('btnPrintReport').addEventListener('click', printSurveyReport);
+    $('btnCancelAction').addEventListener('click', () => resolveActionConfirmation(false));
+    $('btnConfirmAction').addEventListener('click', () => resolveActionConfirmation(true));
+    $('confirmActionModal').addEventListener('click', (event) => {
+        if (event.target === $('confirmActionModal')) resolveActionConfirmation(false);
+    });
+    $('btnReportPrint').addEventListener('click', () => resolveReportFormat('print'));
+    $('btnReportDoc').addEventListener('click', () => resolveReportFormat('doc'));
+    $('btnCancelReport').addEventListener('click', () => resolveReportFormat(null));
+    $('reportFormatModal').addEventListener('click', (event) => {
+        if (event.target === $('reportFormatModal')) resolveReportFormat(null);
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        if (!$('confirmActionModal').classList.contains('hidden')) resolveActionConfirmation(false);
+        else if (!$('reportFormatModal').classList.contains('hidden')) resolveReportFormat(null);
+    });
     $('btnDeleteSurvey').addEventListener('click', () => {
         const survey = getCurrentSurvey();
         if (!survey) return;
