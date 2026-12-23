@@ -52,6 +52,72 @@
         return localDateTime(date).slice(0, 10);
     }
 
+    function wgs84ToUtm(latitudeValue, longitudeValue) {
+        if (String(latitudeValue ?? '').trim() === '' || String(longitudeValue ?? '').trim() === '') {
+            return null;
+        }
+
+        const latitude = Number(latitudeValue);
+        const longitude = Number(longitudeValue);
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)
+            || latitude < -80 || latitude > 84 || longitude < -180 || longitude > 180) {
+            return null;
+        }
+
+        const semiMajorAxis = 6378137;
+        const flattening = 1 / 298.257223563;
+        const scaleFactor = 0.9996;
+        const eccentricitySquared = flattening * (2 - flattening);
+        const secondEccentricitySquared = eccentricitySquared / (1 - eccentricitySquared);
+        const zone = longitude < 12 ? 32 : 33;
+        const latitudeRadians = latitude * Math.PI / 180;
+        const longitudeRadians = longitude * Math.PI / 180;
+        const centralMeridian = ((zone - 1) * 6 - 180 + 3) * Math.PI / 180;
+        const sinLatitude = Math.sin(latitudeRadians);
+        const cosLatitude = Math.cos(latitudeRadians);
+        const tanLatitude = Math.tan(latitudeRadians);
+        const radius = semiMajorAxis / Math.sqrt(1 - eccentricitySquared * sinLatitude ** 2);
+        const tangentSquared = tanLatitude ** 2;
+        const c = secondEccentricitySquared * cosLatitude ** 2;
+        const a = cosLatitude * (longitudeRadians - centralMeridian);
+        const e2 = eccentricitySquared ** 2;
+        const e3 = eccentricitySquared ** 3;
+        const meridionalArc = semiMajorAxis * (
+            (1 - eccentricitySquared / 4 - 3 * e2 / 64 - 5 * e3 / 256) * latitudeRadians
+            - (3 * eccentricitySquared / 8 + 3 * e2 / 32 + 45 * e3 / 1024) * Math.sin(2 * latitudeRadians)
+            + (15 * e2 / 256 + 45 * e3 / 1024) * Math.sin(4 * latitudeRadians)
+            - (35 * e3 / 3072) * Math.sin(6 * latitudeRadians)
+        );
+
+        const easting = scaleFactor * radius * (
+            a
+            + (1 - tangentSquared + c) * a ** 3 / 6
+            + (5 - 18 * tangentSquared + tangentSquared ** 2 + 72 * c - 58 * secondEccentricitySquared) * a ** 5 / 120
+        ) + 500000;
+        let northing = scaleFactor * (
+            meridionalArc
+            + radius * tanLatitude * (
+                a ** 2 / 2
+                + (5 - tangentSquared + 9 * c + 4 * c ** 2) * a ** 4 / 24
+                + (61 - 58 * tangentSquared + tangentSquared ** 2 + 600 * c - 330 * secondEccentricitySquared) * a ** 6 / 720
+            )
+        );
+        const northernHemisphere = latitude >= 0;
+        if (!northernHemisphere) northing += 10000000;
+
+        return {
+            epsg: (northernHemisphere ? 32600 : 32700) + zone,
+            easting,
+            northing
+        };
+    }
+
+    function utmReadoutText(point) {
+        const utm = wgs84ToUtm(point.lat, point.lon);
+        if (!utm) return 'Inserisci coordinate WGS 84 valide per calcolare la proiezione UTM.';
+        return `EPSG:${utm.epsg} · E ${utm.easting.toFixed(2)} m · N ${utm.northing.toFixed(2)} m`;
+    }
+
     function toLocalDateTime(value) {
         if (!value) return localDateTime();
         const date = new Date(value);
@@ -64,7 +130,7 @@
             .replace(/[\u0300-\u036f]/g, '')
             .replace(/[^a-zA-Z0-9_-]+/g, '_')
             .replace(/^_+|_+$/g, '')
-            .slice(0, 48) || 'Punto';
+            .slice(0, 48) || 'Elemento';
     }
 
     function sanitizePhotoFilename(value) {
@@ -221,6 +287,10 @@
         return new Blob([bytes], { type: match[1] || 'image/jpeg' });
     }
 
+    function makeCounter(name = 'Contatore', value = 0) {
+        return { id: newId('counter'), name, value };
+    }
+
     function makePoint(code, startedAt = localDateTime()) {
         const sequenceMatch = /^P(\d+)$/i.exec(code);
         return {
@@ -234,8 +304,9 @@
             note: '',
             photos: [],
             extrasEnabled: false,
-            counter: { label: 'Contatore', count: 0 },
-            measure: { value: '', unit: '' }
+            counters: [],
+            measure: { value: '', unit: '' },
+            exposureTime: ''
         };
     }
 
@@ -281,7 +352,7 @@
             const trafficCount = (legacy.trafficLog || []).length;
             if (trafficCount) {
                 firstPoint.extrasEnabled = true;
-                firstPoint.counter = { label: 'Passaggi', count: trafficCount };
+                firstPoint.counters = [makeCounter('Passaggi', trafficCount)];
             }
 
             const oldRisks = (legacy.risks || [])
@@ -308,6 +379,38 @@
             survey.notes = [survey.notes, `Reparto / area: ${legacy.reparto}`].filter(Boolean).join('\n');
         }
         return survey;
+    }
+
+    function normalizeSurveySchema(survey) {
+        let changed = false;
+        (survey.points || []).forEach((point) => {
+            if (!Array.isArray(point.counters)) {
+                const legacyCounter = point.counter;
+                point.counters = legacyCounter
+                    ? [makeCounter(legacyCounter.label || 'Contatore', Number(legacyCounter.count) || 0)]
+                    : [];
+                delete point.counter;
+                changed = true;
+            }
+            point.counters = point.counters.map((counter) => {
+                const source = counter && typeof counter === 'object' ? counter : {};
+                const normalized = {
+                    id: source.id || newId('counter'),
+                    name: String(source.name || source.label || 'Contatore'),
+                    value: Number(source.value ?? source.count) || 0
+                };
+                if (source.id !== normalized.id || source.name !== normalized.name
+                    || source.value !== normalized.value || source.label !== undefined || source.count !== undefined) {
+                    changed = true;
+                }
+                return normalized;
+            });
+            if (typeof point.exposureTime !== 'string') {
+                point.exposureTime = '';
+                changed = true;
+            }
+        });
+        return changed;
     }
 
     async function migrateLegacySurveys() {
@@ -382,11 +485,11 @@
             .sort((first, second) => second.updatedAt - first.updatedAt);
         $('emptyState').classList.toggle('hidden', filtered.length > 0);
         list.innerHTML = filtered.map((survey) => `
-            <article class="survey-card">
+            <article class="survey-card survey-card-${survey.category === 'sicurezza' ? 'safety' : 'environment'}">
                 <button type="button" class="survey-open" data-action="open-survey" data-survey-id="${escapeHtml(survey.id)}">
                     <span class="category-pill ${survey.category === 'sicurezza' ? 'category-safety' : 'category-environment'}">${survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente'}</span>
                     <span class="survey-card-title">${escapeHtml(survey.name || 'Sopralluogo senza nome')}</span>
-                    <span class="survey-card-meta">${escapeHtml(survey.date || '')} · ${(survey.points || []).length} ${(survey.points || []).length === 1 ? 'punto' : 'punti'}</span>
+                    <span class="survey-card-meta">${escapeHtml(survey.date || '')} · ${(survey.points || []).length} ${(survey.points || []).length === 1 ? 'elemento' : 'elementi'}</span>
                     ${survey.notes ? `<span class="survey-card-notes">${escapeHtml(survey.notes)}</span>` : ''}
                 </button>
                 <button type="button" class="icon-button danger" data-action="delete-survey" data-survey-id="${escapeHtml(survey.id)}" aria-label="Elimina sopralluogo">Elimina</button>
@@ -411,9 +514,19 @@
         $('surveyNotes').value = survey.notes || '';
         $('headerSubtitle').textContent = survey.category === 'sicurezza' ? 'Sopralluogo · Sicurezza' : 'Sopralluogo · Ambiente';
         $('editorTitle').textContent = survey.name || 'Sopralluogo senza nome';
+        updateSurveyCategoryStyle(survey.category);
         setView(true);
         renderPoints();
         window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    function updateSurveyCategoryStyle(category) {
+        const isSafety = category === 'sicurezza';
+        $('surveyView').classList.toggle('survey-view-safety', isSafety);
+        $('surveyView').classList.toggle('survey-view-environment', !isSafety);
+        const badge = $('surveyCategoryBadge');
+        badge.className = `category-pill ${isSafety ? 'category-safety' : 'category-environment'}`;
+        badge.textContent = isSafety ? 'Sicurezza' : 'Ambiente';
     }
 
     function renderHome() {
@@ -453,6 +566,20 @@
 
     function renderPoint(survey, point) {
         const pointId = escapeHtml(point.id);
+        const counters = (point.counters || []).map((counter) => `
+            <div class="counter-card">
+                <label class="field-label">Nome contatore
+                    <input class="form-control" type="text" value="${escapeHtml(counter.name)}" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" data-counter-field="name" placeholder="Es. Veicoli leggeri">
+                </label>
+                <div class="counter-controls">
+                    <button type="button" class="button-secondary" data-action="counter-down" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" aria-label="Diminuisci contatore">−1</button>
+                    <output class="counter-value" data-counter-value="${escapeHtml(counter.id)}">${Number(counter.value) || 0}</output>
+                    <button type="button" class="button-primary" data-action="counter-up" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}">+1</button>
+                    <button type="button" class="button-secondary" data-action="counter-reset" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}">Reset</button>
+                    <button type="button" class="button-danger counter-delete" data-action="counter-delete" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" aria-label="Elimina contatore">×</button>
+                </div>
+            </div>
+        `).join('');
         const photos = (point.photos || []).map((photo) => `
             <article class="photo-card">
                 <img class="photo-preview" src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
@@ -469,10 +596,10 @@
             <article class="point-card" data-point-card="${pointId}">
                 <div class="point-heading">
                     <div>
-                        <label class="field-label" for="point-code-${pointId}">Codice punto</label>
+                        <label class="field-label" for="point-code-${pointId}">Codice elemento</label>
                         <input id="point-code-${pointId}" class="form-control point-code" type="text" value="${escapeHtml(point.code)}" data-point-id="${pointId}" data-point-field="code" maxlength="40">
                     </div>
-                    <button type="button" class="button-danger" data-action="delete-point" data-point-id="${pointId}">Elimina punto</button>
+                    <button type="button" class="button-danger" data-action="delete-point" data-point-id="${pointId}">Elimina elemento</button>
                 </div>
 
                 <div class="field-grid">
@@ -485,17 +612,18 @@
                             <button type="button" class="button-secondary" data-action="mark-end" data-point-id="${pointId}">Segna fine</button>
                         </span>
                     </label>
-                    <label class="field-label">Latitudine
+                    <label class="field-label">Latitudine WGS 84
                         <input class="form-control" type="text" inputmode="decimal" placeholder="Es. 41.9028" value="${escapeHtml(point.lat)}" data-point-id="${pointId}" data-point-field="lat">
                     </label>
-                    <label class="field-label">Longitudine
+                    <label class="field-label">Longitudine WGS 84
                         <input class="form-control" type="text" inputmode="decimal" placeholder="Es. 12.4964" value="${escapeHtml(point.lon)}" data-point-id="${pointId}" data-point-field="lon">
                     </label>
+                    <div class="utm-readout" data-utm-for="${pointId}" role="status">${escapeHtml(utmReadoutText(point))}</div>
                 </div>
                 <button type="button" class="button-secondary gps-button" data-action="get-gps" data-point-id="${pointId}">Acquisisci coordinate GPS</button>
 
                 <label class="field-label">Note libere
-                    <textarea class="form-control" rows="3" data-point-id="${pointId}" data-point-field="note" placeholder="Osservazioni del punto...">${escapeHtml(point.note)}</textarea>
+                    <textarea class="form-control" rows="3" data-point-id="${pointId}" data-point-field="note" placeholder="Osservazioni dell’elemento...">${escapeHtml(point.note)}</textarea>
                 </label>
 
                 <section class="point-photos">
@@ -507,23 +635,19 @@
                         </label>
                     </div>
                     <p class="muted-text">Le immagini vengono compresse in JPEG sul dispositivo, senza watermark.</p>
-                    <div class="photo-grid">${photos || '<p class="empty-photos">Nessuna foto allegata a questo punto.</p>'}</div>
+                    <div class="photo-grid">${photos || '<p class="empty-photos">Nessuna foto allegata a questo elemento.</p>'}</div>
                 </section>
 
                 <label class="extra-toggle">
                     <input type="checkbox" data-point-id="${pointId}" data-point-field="extrasEnabled" ${point.extrasEnabled ? 'checked' : ''}>
-                    <span><strong>Strumenti extra (opzionali)</strong><small>Attivali solo quando servono per questo punto.</small></span>
+                    <span><strong>Strumenti extra (opzionali)</strong><small>Attivali solo quando servono per questo elemento.</small></span>
                 </label>
                 <section class="extra-tools ${point.extrasEnabled ? '' : 'hidden'}" data-extra-panel="${pointId}">
                     <div class="extra-tool">
-                        <label class="field-label">Contatore rapido
-                            <input class="form-control" type="text" value="${escapeHtml(point.counter?.label || '')}" data-point-id="${pointId}" data-point-field="counterLabel" placeholder="Es. Auto">
-                        </label>
-                        <div class="counter-controls">
-                            <button type="button" class="button-secondary" data-action="counter-down" data-point-id="${pointId}" aria-label="Diminuisci contatore">−1</button>
-                            <output class="counter-value" data-counter-value="${pointId}">${Number(point.counter?.count) || 0}</output>
-                            <button type="button" class="button-primary" data-action="counter-up" data-point-id="${pointId}">+1</button>
-                            <button type="button" class="button-secondary" data-action="counter-reset" data-point-id="${pointId}">Reset</button>
+                        <h3 class="extra-title">Contatori rapidi</h3>
+                        <div class="counter-list">${counters || '<p class="empty-counters">Nessun contatore aggiunto.</p>'}</div>
+                        <div>
+                            <button type="button" class="button-secondary" data-action="counter-add" data-point-id="${pointId}">+ Aggiungi contatore</button>
                         </div>
                     </div>
                     <div class="extra-tool">
@@ -532,6 +656,9 @@
                         </label>
                         <label class="field-label">Unità
                             <input class="form-control" type="text" value="${escapeHtml(point.measure?.unit || '')}" data-point-id="${pointId}" data-point-field="measureUnit" placeholder="Es. dB(A), m/s², V/m">
+                        </label>
+                        <label class="field-label">Tempo esposizione / utilizzo
+                            <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 1h 30m oppure 45 min">
                         </label>
                     </div>
                 </section>
@@ -544,10 +671,7 @@
     }
 
     function updatePointField(point, field, value) {
-        if (field === 'counterLabel') {
-            point.counter = point.counter || { label: '', count: 0 };
-            point.counter.label = value;
-        } else if (field === 'measureValue') {
+        if (field === 'measureValue') {
             point.measure = point.measure || { value: '', unit: '' };
             point.measure.value = value;
         } else if (field === 'measureUnit') {
@@ -617,7 +741,7 @@
     function requestCoordinates(pointId) {
         const survey = getCurrentSurvey();
         const point = findPoint(survey, pointId);
-        if (!point) return Promise.reject(new Error('Punto non trovato'));
+        if (!point) return Promise.reject(new Error('Elemento non trovato'));
         if (!navigator.geolocation) return Promise.reject(new Error('GPS non disponibile in questo browser'));
 
         showToast('Acquisizione GPS in corso...');
@@ -629,6 +753,8 @@
                 const longitude = pointDate(point, 'lon');
                 if (latitude) latitude.value = point.lat;
                 if (longitude) longitude.value = point.lon;
+                const readout = document.querySelector(`[data-utm-for="${CSS.escape(point.id)}"]`);
+                if (readout) readout.textContent = utmReadoutText(point);
                 scheduleSave(survey);
                 showToast('Coordinate GPS acquisite');
                 resolve();
@@ -725,7 +851,7 @@
         if (added) {
             await saveSurvey(survey);
             renderPoints();
-            showToast(`${added} ${added === 1 ? 'foto aggiunta' : 'foto aggiunte'} al punto`);
+            showToast(`${added} ${added === 1 ? 'foto aggiunta' : 'foto aggiunte'} all’elemento`);
         }
     }
 
@@ -745,16 +871,19 @@
     }
 
     function buildSurveyCsv(survey) {
-        const headers = ['Punto', 'Data', 'Ora_Inizio', 'Ora_Fine', 'Lat', 'Lon', 'Note', 'Contatore', 'Valore_Unita', 'File_Foto'];
+        const headers = [
+            'Elemento', 'Data', 'Ora_Inizio', 'Ora_Fine', 'Lat', 'Lon',
+            'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note', 'Contatori',
+            'Valore_Unita', 'Tempo_Esposizione', 'File_Foto'
+        ];
         const rows = (survey.points || []).map((point) => {
             const start = (point.startedAt || '').split('T');
             const end = (point.endedAt || '').split('T');
-            const counter = point.extrasEnabled && point.counter?.label
-                ? `${point.counter.label}: ${Number(point.counter.count) || 0}`
-                : '';
-            const valueUnit = point.extrasEnabled
-                ? [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ')
-                : '';
+            const utm = wgs84ToUtm(point.lat, point.lon);
+            const counters = (point.counters || [])
+                .map((counter) => `${counter.name || 'Contatore'}: ${Number(counter.value) || 0}`)
+                .join('; ');
+            const valueUnit = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ');
             return [
                 point.code,
                 start[0] || survey.date || '',
@@ -762,9 +891,13 @@
                 end[1] || '',
                 point.lat,
                 point.lon,
+                utm ? utm.epsg : '',
+                utm ? utm.easting.toFixed(2) : '',
+                utm ? utm.northing.toFixed(2) : '',
                 point.note,
-                counter,
+                counters,
                 valueUnit,
+                point.exposureTime || '',
                 (point.photos || []).map((photo) => photo.name).join(' | ')
             ].map(csvCell).join(';');
         });
@@ -795,7 +928,17 @@
                 $('headerSubtitle').textContent = target.value === 'sicurezza'
                     ? 'Sopralluogo · Sicurezza'
                     : 'Sopralluogo · Ambiente';
+                updateSurveyCategoryStyle(target.value);
             }
+            scheduleSave(survey);
+            return;
+        }
+
+        if (target.dataset.counterField) {
+            const point = findPoint(survey, target.dataset.pointId);
+            const counter = point?.counters?.find((item) => item.id === target.dataset.counterId);
+            if (!counter) return;
+            counter[target.dataset.counterField] = target.value;
             scheduleSave(survey);
             return;
         }
@@ -805,6 +948,10 @@
             if (!point) return;
             const field = target.dataset.pointField;
             updatePointField(point, field, target.type === 'checkbox' ? target.checked : target.value);
+            if (field === 'lat' || field === 'lon') {
+                const readout = document.querySelector(`[data-utm-for="${CSS.escape(point.id)}"]`);
+                if (readout) readout.textContent = utmReadoutText(point);
+            }
             scheduleSave(survey);
             return;
         }
@@ -854,20 +1001,40 @@
             markEnd(pointId);
         } else if (action === 'get-gps') {
             await requestCoordinates(pointId);
+        } else if (action === 'counter-add') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            point.counters = point.counters || [];
+            const counter = makeCounter(`Contatore ${point.counters.length + 1}`);
+            point.counters.push(counter);
+            point.extrasEnabled = true;
+            renderPoints();
+            scheduleSave(survey);
+            const nameInput = document.querySelector(`[data-counter-id="${CSS.escape(counter.id)}"][data-counter-field="name"]`);
+            if (nameInput) nameInput.focus();
         } else if (action === 'counter-up' || action === 'counter-down' || action === 'counter-reset') {
-            const point = findPoint(getCurrentSurvey(), pointId);
-            if (!point) return;
-            point.counter = point.counter || { label: 'Contatore', count: 0 };
-            if (action === 'counter-up') point.counter.count = (Number(point.counter.count) || 0) + 1;
-            if (action === 'counter-down') point.counter.count = Math.max(0, (Number(point.counter.count) || 0) - 1);
-            if (action === 'counter-reset') point.counter.count = 0;
-            const output = document.querySelector(`[data-counter-value="${CSS.escape(pointId)}"]`);
-            if (output) output.textContent = point.counter.count;
-            scheduleSave(getCurrentSurvey());
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            const counter = point?.counters?.find((item) => item.id === button.dataset.counterId);
+            if (!survey || !counter) return;
+            if (action === 'counter-up') counter.value = (Number(counter.value) || 0) + 1;
+            if (action === 'counter-down') counter.value = Math.max(0, (Number(counter.value) || 0) - 1);
+            if (action === 'counter-reset') counter.value = 0;
+            const output = document.querySelector(`[data-counter-value="${CSS.escape(counter.id)}"]`);
+            if (output) output.textContent = counter.value;
+            scheduleSave(survey);
+        } else if (action === 'counter-delete') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            point.counters = (point.counters || []).filter((counter) => counter.id !== button.dataset.counterId);
+            renderPoints();
+            scheduleSave(survey);
         } else if (action === 'delete-point') {
             const survey = getCurrentSurvey();
             const point = findPoint(survey, pointId);
-            if (!point || !window.confirm(`Eliminare il punto "${point.code}" e le sue foto?`)) return;
+            if (!point || !window.confirm(`Eliminare l’elemento "${point.code}" e le sue foto?`)) return;
             survey.points = survey.points.filter((item) => item.id !== pointId);
             await saveSurvey(survey);
             renderPoints();
@@ -893,6 +1060,9 @@
             reportError('Migrazione dei vecchi sopralluoghi non completata; i dati originali restano nel browser', error);
         }
         surveys = await getAllSurveys();
+        for (const survey of surveys) {
+            if (normalizeSurveySchema(survey)) await writeSurvey(survey);
+        }
         renderHome();
     }
 

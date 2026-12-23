@@ -25,7 +25,7 @@
                 </div>
             </div>
             <div class="header-actions">
-                <button id="appVersion" class="version-badge" type="button" aria-label="Versione applicazione">v1.4</button>
+                <button id="appVersion" class="version-badge" type="button" aria-label="Versione applicazione">v1.5</button>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
                 <button id="btnExportCsv" class="hidden header-button" type="button">Esporta CSV</button>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
@@ -55,7 +55,7 @@
             <div id="emptyState" class="hidden empty-state">
                 <span class="empty-state-icon" aria-hidden="true">⌖</span>
                 <strong>Nessun sopralluogo salvato</strong>
-                <p>Creane uno per iniziare a registrare punti di rilievo.</p>
+                <p>Creane uno per iniziare a registrare elementi di rilievo.</p>
             </div>
         </section>
 
@@ -66,6 +66,7 @@
                         <h2 id="editorTitle" class="page-title">Sopralluogo</h2>
                         <p class="muted-text">Scheda generica personalizzabile per ogni attività sul campo.</p>
                     </div>
+                    <span id="surveyCategoryBadge" class="category-pill category-environment">Ambiente</span>
                 </div>
                 <div class="field-grid survey-fields">
                     <label class="field-label">Nome sopralluogo
@@ -88,15 +89,15 @@
 
             <div class="section-heading points-heading">
                 <div>
-                    <h2 class="section-title">Punti di rilievo</h2>
-                    <p class="muted-text">Ogni punto ha orari, GPS, note, foto e strumenti extra indipendenti.</p>
+                    <h2 class="section-title">Elementi / rilievi</h2>
+                    <p class="muted-text">Ogni elemento ha orari, GPS, note, foto e strumenti extra indipendenti.</p>
                 </div>
-                <button id="btnAddPoint" class="button-primary" type="button">+ Aggiungi punto</button>
+                <button id="btnAddPoint" class="button-primary" type="button">+ Aggiungi rilievo</button>
             </div>
             <div id="pointsList" class="points-list"></div>
             <div id="emptyPoints" class="empty-state">
-                <strong>Nessun punto aggiunto</strong>
-                <p>Premi “Aggiungi punto” per iniziare un rilievo.</p>
+                <strong>Nessun elemento aggiunto</strong>
+                <p>Premi “Aggiungi rilievo” per iniziare.</p>
             </div>
         </section>
     </main>
