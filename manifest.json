@@ -4,7 +4,7 @@
   "description": "Gestione sopralluoghi ambientali e sicurezza sul lavoro offline",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#0f172a",
+  "background_color": "#118A30",
   "theme_color": "#118A30",
   "orientation": "portrait-primary",
   "icons": [
