@@ -14,12 +14,21 @@
         "L'antenna GNSS ha deciso che oggi sei in Guinea-Bissau.",
         "Sei sicuro che il fonometro abbia registrato davvero?"
     ];
+    const CRC32_TABLE = new Uint32Array(256);
+    for (let index = 0; index < CRC32_TABLE.length; index += 1) {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) {
+            value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        }
+        CRC32_TABLE[index] = value >>> 0;
+    }
     const $ = (id) => document.getElementById(id);
 
     let db;
     let surveys = [];
     let currentSurveyId = null;
     let activeFilter = 'all';
+    let currentSurveySection = 'active';
     let easterEggDeck = [];
     let lastEasterEggMessage = null;
     let versionTapCount = 0;
@@ -113,9 +122,14 @@
     }
 
     function utmReadoutText(point) {
-        const utm = wgs84ToUtm(point.lat, point.lon);
-        if (!utm) return 'Inserisci coordinate WGS 84 valide per calcolare la proiezione UTM.';
-        return `EPSG:${utm.epsg} · E ${utm.easting.toFixed(2)} m · N ${utm.northing.toFixed(2)} m`;
+        const easting = Number(point.utmEasting);
+        const northing = Number(point.utmNorthing);
+        if (!point.epsg || String(point.utmEasting ?? '').trim() === ''
+            || String(point.utmNorthing ?? '').trim() === ''
+            || !Number.isFinite(easting) || !Number.isFinite(northing)) {
+            return 'Acquisisci il GPS o inserisci le coordinate UTM.';
+        }
+        return `EPSG:${point.epsg} · Est ${easting.toFixed(2)} m · Nord ${northing.toFixed(2)} m`;
     }
 
     function toLocalDateTime(value) {
@@ -266,6 +280,17 @@
         });
     }
 
+    function writeSurveys(items) {
+        return new Promise((resolve, reject) => {
+            const transaction = db.transaction(SURVEY_STORE, 'readwrite');
+            const store = transaction.objectStore(SURVEY_STORE);
+            items.forEach((survey) => store.put(survey));
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error || new Error('Importazione non riuscita'));
+            transaction.onabort = () => reject(transaction.error || new Error('Importazione interrotta'));
+        });
+    }
+
     function deleteSurveyRecord(id) {
         return new Promise((resolve, reject) => {
             const transaction = db.transaction(SURVEY_STORE, 'readwrite');
@@ -299,8 +324,9 @@
             sequence: sequenceMatch ? Number(sequenceMatch[1]) : null,
             startedAt,
             endedAt: '',
-            lat: '',
-            lon: '',
+            epsg: '',
+            utmEasting: '',
+            utmNorthing: '',
             note: '',
             photos: [],
             extrasEnabled: false,
@@ -384,6 +410,58 @@
     function normalizeSurveySchema(survey) {
         let changed = false;
         (survey.points || []).forEach((point) => {
+            const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
+            const hasStoredUtm = ['32632', '32633'].includes(epsg)
+                && String(point.utmEasting ?? '').trim() !== ''
+                && String(point.utmNorthing ?? '').trim() !== ''
+                && Number.isFinite(Number(point.utmEasting))
+                && Number.isFinite(Number(point.utmNorthing));
+            if (!hasStoredUtm && (point.lat || point.lon)) {
+                const converted = wgs84ToUtm(point.lat, point.lon);
+                if (converted && [32632, 32633].includes(converted.epsg)) {
+                    point.epsg = String(converted.epsg);
+                    point.utmEasting = converted.easting;
+                    point.utmNorthing = converted.northing;
+                }
+                changed = true;
+            } else if (hasStoredUtm) {
+                if (point.epsg !== epsg || typeof point.utmEasting !== 'number'
+                    || typeof point.utmNorthing !== 'number') changed = true;
+                point.epsg = epsg;
+                point.utmEasting = Number(point.utmEasting);
+                point.utmNorthing = Number(point.utmNorthing);
+            } else {
+                if (point.epsg !== '' || point.utmEasting !== '' || point.utmNorthing !== '') changed = true;
+                point.epsg = '';
+                point.utmEasting = '';
+                point.utmNorthing = '';
+            }
+            if (Object.prototype.hasOwnProperty.call(point, 'lat')) {
+                delete point.lat;
+                changed = true;
+            }
+            if (Object.prototype.hasOwnProperty.call(point, 'lon')) {
+                delete point.lon;
+                changed = true;
+            }
+            if (!Array.isArray(point.photos)) {
+                point.photos = [];
+                changed = true;
+            }
+            point.photos.forEach((photo) => {
+                if (!photo || typeof photo !== 'object') {
+                    throw new Error('Una foto nell’archivio locale non è valida');
+                }
+                if (!photo.id) {
+                    photo.id = newId('photo');
+                    changed = true;
+                }
+                const filename = sanitizePhotoFilename(photo.name);
+                if (photo.name !== filename) {
+                    photo.name = filename;
+                    changed = true;
+                }
+            });
             if (!Array.isArray(point.counters)) {
                 const legacyCounter = point.counter;
                 point.counters = legacyCounter
@@ -481,15 +559,26 @@
     function renderSurveyList() {
         const list = $('surveyList');
         const filtered = surveys
+            .filter((survey) => currentSurveySection === 'archive'
+                ? Boolean(survey.archivedAt)
+                : !survey.archivedAt)
             .filter((survey) => activeFilter === 'all' || survey.category === activeFilter)
             .sort((first, second) => second.updatedAt - first.updatedAt);
         $('emptyState').classList.toggle('hidden', filtered.length > 0);
+        $('emptyState').querySelector('strong').textContent = currentSurveySection === 'archive'
+            ? 'Archivio vuoto'
+            : 'Nessun sopralluogo salvato';
+        $('emptyState').querySelector('p').textContent = currentSurveySection === 'archive'
+            ? 'I sopralluoghi archiviati compariranno qui.'
+            : 'Creane uno per iniziare a registrare elementi di rilievo.';
+        $('surveyCategoryFilters').classList.toggle('hidden', currentSurveySection === 'archive');
         list.innerHTML = filtered.map((survey) => `
             <article class="survey-card survey-card-${survey.category === 'sicurezza' ? 'safety' : 'environment'}">
                 <button type="button" class="survey-open" data-action="open-survey" data-survey-id="${escapeHtml(survey.id)}">
                     <span class="category-pill ${survey.category === 'sicurezza' ? 'category-safety' : 'category-environment'}">${survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente'}</span>
                     <span class="survey-card-title">${escapeHtml(survey.name || 'Sopralluogo senza nome')}</span>
                     <span class="survey-card-meta">${escapeHtml(survey.date || '')} · ${(survey.points || []).length} ${(survey.points || []).length === 1 ? 'elemento' : 'elementi'}</span>
+                    ${survey.lastExportedAt ? `<span class="export-badge">Esportato · ${escapeHtml(new Date(survey.lastExportedAt).toLocaleDateString())}</span>` : ''}
                     ${survey.notes ? `<span class="survey-card-notes">${escapeHtml(survey.notes)}</span>` : ''}
                 </button>
                 <button type="button" class="icon-button danger" data-action="delete-survey" data-survey-id="${escapeHtml(survey.id)}" aria-label="Elimina sopralluogo">Elimina</button>
@@ -498,6 +587,9 @@
 
         document.querySelectorAll('[data-filter]').forEach((button) => {
             button.classList.toggle('filter-active', button.dataset.filter === activeFilter);
+        });
+        document.querySelectorAll('[data-survey-view]').forEach((button) => {
+            button.classList.toggle('filter-active', button.dataset.surveyView === currentSurveySection);
         });
     }
 
@@ -515,6 +607,8 @@
         $('headerSubtitle').textContent = survey.category === 'sicurezza' ? 'Sopralluogo · Sicurezza' : 'Sopralluogo · Ambiente';
         $('editorTitle').textContent = survey.name || 'Sopralluogo senza nome';
         updateSurveyCategoryStyle(survey.category);
+        updateExportBadge(survey);
+        $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Archivia / Chiudi';
         setView(true);
         renderPoints();
         window.scrollTo({ top: 0, behavior: 'instant' });
@@ -525,8 +619,21 @@
         $('surveyView').classList.toggle('survey-view-safety', isSafety);
         $('surveyView').classList.toggle('survey-view-environment', !isSafety);
         const badge = $('surveyCategoryBadge');
-        badge.className = `category-pill ${isSafety ? 'category-safety' : 'category-environment'}`;
-        badge.textContent = isSafety ? 'Sicurezza' : 'Ambiente';
+        if (badge) {
+            badge.className = `category-pill ${isSafety ? 'category-safety' : 'category-environment'}`;
+            badge.textContent = isSafety ? 'Sicurezza' : 'Ambiente';
+        }
+    }
+
+    function updateExportBadge(survey) {
+        const badge = $('exportBadge');
+        if (!survey.lastExportedAt) {
+            badge.classList.add('hidden');
+            badge.textContent = '';
+            return;
+        }
+        badge.textContent = `Esportato · ${new Date(survey.lastExportedAt).toLocaleString()}`;
+        badge.classList.remove('hidden');
     }
 
     function renderHome() {
@@ -612,11 +719,18 @@
                             <button type="button" class="button-secondary" data-action="mark-end" data-point-id="${pointId}">Segna fine</button>
                         </span>
                     </label>
-                    <label class="field-label">Latitudine WGS 84
-                        <input class="form-control" type="text" inputmode="decimal" placeholder="Es. 41.9028" value="${escapeHtml(point.lat)}" data-point-id="${pointId}" data-point-field="lat">
+                    <label class="field-label">EPSG
+                        <select class="form-control" data-point-id="${pointId}" data-point-field="epsg">
+                            <option value="" ${point.epsg ? '' : 'selected'}>Seleziona sistema</option>
+                            <option value="32632" ${String(point.epsg) === '32632' ? 'selected' : ''}>EPSG:32632</option>
+                            <option value="32633" ${String(point.epsg) === '32633' ? 'selected' : ''}>EPSG:32633</option>
+                        </select>
                     </label>
-                    <label class="field-label">Longitudine WGS 84
-                        <input class="form-control" type="text" inputmode="decimal" placeholder="Es. 12.4964" value="${escapeHtml(point.lon)}" data-point-id="${pointId}" data-point-field="lon">
+                    <label class="field-label">UTM Est (m)
+                        <input class="form-control" type="number" inputmode="decimal" step="0.01" placeholder="Es. 368218.80" value="${escapeHtml(point.utmEasting)}" data-point-id="${pointId}" data-point-field="utmEasting">
+                    </label>
+                    <label class="field-label">UTM Nord (m)
+                        <input class="form-control" type="number" inputmode="decimal" step="0.01" placeholder="Es. 4689877.22" value="${escapeHtml(point.utmNorthing)}" data-point-id="${pointId}" data-point-field="utmNorthing">
                     </label>
                     <div class="utm-readout" data-utm-for="${pointId}" role="status">${escapeHtml(utmReadoutText(point))}</div>
                 </div>
@@ -747,12 +861,20 @@
         showToast('Acquisizione GPS in corso...');
         return new Promise((resolve, reject) => {
             navigator.geolocation.getCurrentPosition((position) => {
-                point.lat = position.coords.latitude.toFixed(6);
-                point.lon = position.coords.longitude.toFixed(6);
-                const latitude = pointDate(point, 'lat');
-                const longitude = pointDate(point, 'lon');
-                if (latitude) latitude.value = point.lat;
-                if (longitude) longitude.value = point.lon;
+                const utm = wgs84ToUtm(position.coords.latitude, position.coords.longitude);
+                if (!utm || ![32632, 32633].includes(utm.epsg)) {
+                    reject(new Error('Posizione fuori dalle zone UTM italiane supportate'));
+                    return;
+                }
+                point.epsg = String(utm.epsg);
+                point.utmEasting = utm.easting;
+                point.utmNorthing = utm.northing;
+                const epsgInput = pointDate(point, 'epsg');
+                const eastingInput = pointDate(point, 'utmEasting');
+                const northingInput = pointDate(point, 'utmNorthing');
+                if (epsgInput) epsgInput.value = point.epsg;
+                if (eastingInput) eastingInput.value = point.utmEasting.toFixed(2);
+                if (northingInput) northingInput.value = point.utmNorthing.toFixed(2);
                 const readout = document.querySelector(`[data-utm-for="${CSS.escape(point.id)}"]`);
                 if (readout) readout.textContent = utmReadoutText(point);
                 scheduleSave(survey);
@@ -872,28 +994,29 @@
 
     function buildSurveyCsv(survey) {
         const headers = [
-            'Elemento', 'Data', 'Ora_Inizio', 'Ora_Fine', 'Lat', 'Lon',
+            'Elemento', 'Data', 'Ora_Inizio', 'Ora_Fine',
             'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note', 'Contatori',
             'Valore_Unita', 'Tempo_Esposizione', 'File_Foto'
         ];
         const rows = (survey.points || []).map((point) => {
             const start = (point.startedAt || '').split('T');
             const end = (point.endedAt || '').split('T');
-            const utm = wgs84ToUtm(point.lat, point.lon);
             const counters = (point.counters || [])
                 .map((counter) => `${counter.name || 'Contatore'}: ${Number(counter.value) || 0}`)
                 .join('; ');
             const valueUnit = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ');
+            const hasEasting = String(point.utmEasting ?? '').trim() !== '';
+            const hasNorthing = String(point.utmNorthing ?? '').trim() !== '';
+            const easting = Number(point.utmEasting);
+            const northing = Number(point.utmNorthing);
             return [
                 point.code,
                 start[0] || survey.date || '',
                 start[1] || '',
                 end[1] || '',
-                point.lat,
-                point.lon,
-                utm ? utm.epsg : '',
-                utm ? utm.easting.toFixed(2) : '',
-                utm ? utm.northing.toFixed(2) : '',
+                point.epsg ? `EPSG:${point.epsg}` : '',
+                hasEasting && Number.isFinite(easting) ? easting.toFixed(2) : '',
+                hasNorthing && Number.isFinite(northing) ? northing.toFixed(2) : '',
                 point.note,
                 counters,
                 valueUnit,
@@ -907,11 +1030,359 @@
     function exportSurveyCsv() {
         const survey = getCurrentSurvey();
         if (!survey) return;
-        downloadBlob(
-            new Blob([buildSurveyCsv(survey)], { type: 'text/csv;charset=utf-8' }),
-            `Sopralluogo_${sanitizeSegment(survey.name)}.csv`
-        );
-        showToast('CSV del sopralluogo scaricato');
+        const blob = new Blob([buildSurveyCsv(survey)], { type: 'text/csv;charset=utf-8' });
+        return markSurveysExported([survey]).then(() => {
+            downloadBlob(blob, `${sanitizeSegment(survey.name)}.csv`);
+        });
+    }
+
+    function crc32(bytes) {
+        let crc = 0xffffffff;
+        for (const byte of bytes) {
+            crc = CRC32_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    function createStoredZip(entries) {
+        if (entries.length > 0xffff) throw new Error('Il pacchetto supera il limite di file ZIP supportato');
+        const encoder = new TextEncoder();
+        const usedNames = new Set();
+        let localOffset = 0;
+        const localParts = [];
+        const centralParts = [];
+
+        for (const entry of entries) {
+            const nameBytes = encoder.encode(entry.name);
+            if (!nameBytes.length || entry.name.startsWith('/') || entry.name.includes('..')) {
+                throw new Error('Nome file non valido nel pacchetto ZIP');
+            }
+            if (usedNames.has(entry.name)) {
+                throw new Error(`Nome foto duplicato nel pacchetto: ${entry.name}`);
+            }
+            usedNames.add(entry.name);
+            const data = entry.data;
+            const size = data.byteLength;
+            if (size > 0xffffffff || localOffset > 0xffffffff) {
+                throw new Error('Il pacchetto supera il limite ZIP classico di 4 GB');
+            }
+            const checksum = crc32(data);
+            const candidateDate = entry.date instanceof Date ? entry.date : new Date(entry.date || Date.now());
+            const date = Number.isNaN(candidateDate.getTime()) ? new Date() : candidateDate;
+            const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+            const dosDate = ((Math.min(2107, Math.max(1980, date.getFullYear())) - 1980) << 9)
+                | ((date.getMonth() + 1) << 5) | date.getDate();
+            const localHeader = new Uint8Array(30 + nameBytes.length);
+            const localView = new DataView(localHeader.buffer);
+            localView.setUint32(0, 0x04034b50, true);
+            localView.setUint16(4, 20, true);
+            localView.setUint16(6, 0x0800, true);
+            localView.setUint16(8, 0, true);
+            localView.setUint16(10, dosTime, true);
+            localView.setUint16(12, dosDate, true);
+            localView.setUint32(14, checksum, true);
+            localView.setUint32(18, size, true);
+            localView.setUint32(22, size, true);
+            localView.setUint16(26, nameBytes.length, true);
+            localView.setUint16(28, 0, true);
+            localHeader.set(nameBytes, 30);
+            localParts.push(localHeader, data);
+
+            const centralHeader = new Uint8Array(46 + nameBytes.length);
+            const centralView = new DataView(centralHeader.buffer);
+            centralView.setUint32(0, 0x02014b50, true);
+            centralView.setUint16(4, 20, true);
+            centralView.setUint16(6, 20, true);
+            centralView.setUint16(8, 0x0800, true);
+            centralView.setUint16(10, 0, true);
+            centralView.setUint16(12, dosTime, true);
+            centralView.setUint16(14, dosDate, true);
+            centralView.setUint32(16, checksum, true);
+            centralView.setUint32(20, size, true);
+            centralView.setUint32(24, size, true);
+            centralView.setUint16(28, nameBytes.length, true);
+            centralView.setUint16(30, 0, true);
+            centralView.setUint16(32, 0, true);
+            centralView.setUint16(34, 0, true);
+            centralView.setUint16(36, 0, true);
+            centralView.setUint32(38, entry.name.endsWith('/') ? 0x10 : 0, true);
+            centralView.setUint32(42, localOffset, true);
+            centralHeader.set(nameBytes, 46);
+            centralParts.push(centralHeader);
+            localOffset += localHeader.length + size;
+        }
+
+        const centralSize = centralParts.reduce((total, part) => total + part.length, 0);
+        if (centralSize > 0xffffffff || localOffset > 0xffffffff) {
+            throw new Error('Il pacchetto supera il limite ZIP classico di 4 GB');
+        }
+        const end = new Uint8Array(22);
+        const endView = new DataView(end.buffer);
+        endView.setUint32(0, 0x06054b50, true);
+        endView.setUint16(4, 0, true);
+        endView.setUint16(6, 0, true);
+        endView.setUint16(8, entries.length, true);
+        endView.setUint16(10, entries.length, true);
+        endView.setUint32(12, centralSize, true);
+        endView.setUint32(16, localOffset, true);
+        endView.setUint16(20, 0, true);
+        return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
+    }
+
+    async function buildSurveyZip(survey) {
+        const entries = [
+            {
+                name: `${sanitizeSegment(survey.name)}.csv`,
+                data: new TextEncoder().encode(buildSurveyCsv(survey)),
+                date: new Date()
+            },
+            { name: 'foto/', data: new Uint8Array(0), date: new Date() }
+        ];
+        const filenames = new Set();
+        for (const point of survey.points || []) {
+            for (const photo of point.photos || []) {
+                const filename = String(photo.name || '');
+                if (filename !== sanitizePhotoFilename(filename)) {
+                    throw new Error('Rinomina la foto mantenendo un nome JPEG semplice prima di esportare');
+                }
+                if (filenames.has(filename)) {
+                    throw new Error(`Rinomina la foto con un nome univoco prima di esportare: ${filename}`);
+                }
+                filenames.add(filename);
+                entries.push({
+                    name: `foto/${filename}`,
+                    data: new Uint8Array(await photo.blob.arrayBuffer()),
+                    date: new Date(photo.createdAt || Date.now())
+                });
+            }
+        }
+        return createStoredZip(entries);
+    }
+
+    async function exportSurveyZip() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        const blob = await buildSurveyZip(survey);
+        await markSurveysExported([survey]);
+        downloadBlob(blob, `${sanitizeSegment(survey.name)}.zip`);
+        showToast('Pacchetto ZIP del sopralluogo scaricato');
+    }
+
+    async function markSurveysExported(items, exportedAt = Date.now()) {
+        const previous = items.map((survey) => ({
+            lastExportedAt: survey.lastExportedAt,
+            updatedAt: survey.updatedAt
+        }));
+        items.forEach((survey) => {
+            survey.lastExportedAt = exportedAt;
+            survey.updatedAt = exportedAt;
+        });
+        try {
+            await writeSurveys(items);
+        } catch (error) {
+            items.forEach((survey, index) => {
+                if (previous[index].lastExportedAt === undefined) delete survey.lastExportedAt;
+                else survey.lastExportedAt = previous[index].lastExportedAt;
+                survey.updatedAt = previous[index].updatedAt;
+            });
+            throw error;
+        }
+        const current = getCurrentSurvey();
+        if (current && items.some((survey) => survey.id === current.id)) updateExportBadge(current);
+        renderSurveyList();
+    }
+
+    async function blobToBase64(blob) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+        }
+        return btoa(binary);
+    }
+
+    async function surveyForJsonExport(survey) {
+        return {
+            ...survey,
+            points: await Promise.all((survey.points || []).map(async (point) => ({
+                ...point,
+                photos: await Promise.all((point.photos || []).map(async (photo) => ({
+                    ...photo,
+                    blob: {
+                        type: photo.blob.type || 'image/jpeg',
+                        base64: await blobToBase64(photo.blob)
+                    }
+                })))
+            })))
+        };
+    }
+
+    async function exportSurveyJson() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        const exportedAt = Date.now();
+        const payload = {
+            format: 'fieldnote-hse-survey',
+            version: 1,
+            survey: await surveyForJsonExport({ ...survey, lastExportedAt: exportedAt, updatedAt: exportedAt })
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+        await markSurveysExported([survey], exportedAt);
+        downloadBlob(blob, `${sanitizeSegment(survey.name)}.json`);
+        showToast('JSON del sopralluogo scaricato');
+    }
+
+    async function exportAllSurveysJson() {
+        await flushPendingSaves();
+        const exportedAt = Date.now();
+        const payload = {
+            format: 'fieldnote-hse-backup',
+            version: 1,
+            surveys: await Promise.all(surveys.map((survey) =>
+                surveyForJsonExport({ ...survey, lastExportedAt: exportedAt, updatedAt: exportedAt })
+            ))
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+        await markSurveysExported(surveys, exportedAt);
+        downloadBlob(blob, `FieldNote_HSE_Backup_${localDate()}.json`);
+        showToast('Backup JSON scaricato');
+    }
+
+    function decodeBase64Blob(value, type) {
+        if (typeof value !== 'string' || value.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+            throw new Error('Una foto nel JSON non contiene base64 valido');
+        }
+        const binary = atob(value);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+        return new Blob([bytes], { type: type || 'image/jpeg' });
+    }
+
+    function surveysFromJson(payload) {
+        if (Array.isArray(payload)) return payload;
+        if (!payload || typeof payload !== 'object') throw new Error('Il JSON non contiene un sopralluogo valido');
+        if (Array.isArray(payload.surveys)) return payload.surveys;
+        if (payload.survey && typeof payload.survey === 'object') return [payload.survey];
+        if (Array.isArray(payload.points)) return [payload];
+        throw new Error('Il JSON non contiene un sopralluogo o un backup riconosciuto');
+    }
+
+    function normalizeImportedSurvey(source) {
+        if (!source || typeof source !== 'object' || typeof source.id !== 'string' || !source.id.trim()
+            || !Array.isArray(source.points)) {
+            throw new Error('Ogni sopralluogo importato deve avere un ID e una lista di elementi');
+        }
+        const survey = {
+            ...source,
+            id: source.id,
+            name: String(source.name || 'Sopralluogo senza nome'),
+            category: source.category === 'sicurezza' ? 'sicurezza' : 'ambiente',
+            date: String(source.date || localDate()),
+            notes: String(source.notes || ''),
+            archivedAt: Number(source.archivedAt) || null,
+            lastExportedAt: Number(source.lastExportedAt) || null,
+            points: source.points.map((sourcePoint) => {
+                if (!sourcePoint || typeof sourcePoint !== 'object') {
+                    throw new Error('Un elemento del JSON non è valido');
+                }
+                const point = { ...sourcePoint, photos: [] };
+                point.photos = (Array.isArray(sourcePoint.photos) ? sourcePoint.photos : []).map((sourcePhoto) => {
+                    if (!sourcePhoto || typeof sourcePhoto !== 'object') throw new Error('Una foto nel JSON non è valida');
+                    const encoded = sourcePhoto.blob;
+                    const blob = encoded instanceof Blob
+                        ? encoded
+                        : decodeBase64Blob(encoded?.base64 || sourcePhoto.blobBase64 || '', encoded?.type || sourcePhoto.type);
+                    return {
+                        ...sourcePhoto,
+                        id: String(sourcePhoto.id || newId('photo')),
+                        name: sanitizePhotoFilename(sourcePhoto.name),
+                        blob
+                    };
+                });
+                return point;
+            }),
+            createdAt: Number(source.createdAt) || Date.now(),
+            updatedAt: Date.now()
+        };
+        normalizeSurveySchema(survey);
+        return survey;
+    }
+
+    async function importSurveysJson(file) {
+        await flushPendingSaves();
+        const payload = JSON.parse(await file.text());
+        const importedById = new Map();
+        surveysFromJson(payload).forEach((source) => {
+            const survey = normalizeImportedSurvey(source);
+            importedById.set(survey.id, survey);
+        });
+        const imported = Array.from(importedById.values());
+        if (!imported.length) throw new Error('Il file JSON non contiene sopralluoghi');
+        await writeSurveys(imported);
+        const merged = new Map(surveys.map((survey) => [survey.id, survey]));
+        imported.forEach((survey) => merged.set(survey.id, survey));
+        surveys = Array.from(merged.values());
+        currentSurveySection = 'active';
+        activeFilter = 'all';
+        renderHome();
+        showToast(`${imported.length} ${imported.length === 1 ? 'sopralluogo importato' : 'sopralluoghi importati/aggiornati'}`);
+    }
+
+    function renderPrintReport(survey) {
+        const category = survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente';
+        const categoryClass = survey.category === 'sicurezza' ? 'report-safety' : 'report-environment';
+        const points = (survey.points || []).map((point) => {
+            const counters = (point.counters || [])
+                .map((counter) => `${escapeHtml(counter.name || 'Contatore')}: ${Number(counter.value) || 0}`)
+                .join('; ') || '—';
+            const measure = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ') || '—';
+            const photos = (point.photos || []).map((photo) => `
+                <figure class="report-photo">
+                    <img src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
+                    <figcaption>${escapeHtml(photo.name)}</figcaption>
+                </figure>
+            `).join('');
+            return `
+                <article class="report-point ${survey.category === 'sicurezza' ? 'report-point-safety' : 'report-point-environment'}">
+                    <h3>${escapeHtml(point.code || 'Elemento')}</h3>
+                    <table class="report-table"><tbody>
+                        <tr><th>Inizio / fine</th><td>${escapeHtml(point.startedAt || '—')} / ${escapeHtml(point.endedAt || '—')}</td></tr>
+                        <tr><th>Tempo esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>
+                        <tr><th>Coordinate UTM</th><td>${point.epsg ? `EPSG:${escapeHtml(point.epsg)}` : '—'} · Est ${escapeHtml(point.utmEasting ?? '—')} m · Nord ${escapeHtml(point.utmNorthing ?? '—')} m</td></tr>
+                        <tr><th>Contatori</th><td>${counters}</td></tr>
+                        <tr><th>Valore / unità</th><td>${escapeHtml(measure)}</td></tr>
+                        <tr><th>Note</th><td>${escapeHtml(point.note || '—')}</td></tr>
+                    </tbody></table>
+                    ${photos ? `<div class="report-photos">${photos}</div>` : ''}
+                </article>
+            `;
+        }).join('');
+        $('printReport').innerHTML = `
+            <header class="report-header ${categoryClass}">
+                <h1>${escapeHtml(survey.name || 'Sopralluogo senza nome')}</h1>
+                <p><strong>${category}</strong> · ${escapeHtml(survey.date || '—')}</p>
+                ${survey.notes ? `<p class="report-notes">${escapeHtml(survey.notes)}</p>` : ''}
+            </header>
+            <h2>Elementi / rilievi</h2>
+            ${points || '<p>Nessun elemento registrato.</p>'}
+        `;
+    }
+
+    function printSurveyReport() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        renderPrintReport(survey);
+        window.print();
+    }
+
+    async function toggleSurveyArchive() {
+        const survey = getCurrentSurvey();
+        if (!survey) return;
+        survey.archivedAt = survey.archivedAt ? null : Date.now();
+        await saveSurvey(survey);
+        renderHome();
+        showToast(survey.archivedAt ? 'Sopralluogo archiviato' : 'Sopralluogo ripristinato');
     }
 
     function handleFieldEdit(event) {
@@ -948,7 +1419,7 @@
             if (!point) return;
             const field = target.dataset.pointField;
             updatePointField(point, field, target.type === 'checkbox' ? target.checked : target.value);
-            if (field === 'lat' || field === 'lon') {
+            if (field === 'epsg' || field === 'utmEasting' || field === 'utmNorthing') {
                 const readout = document.querySelector(`[data-utm-for="${CSS.escape(point.id)}"]`);
                 if (readout) readout.textContent = utmReadoutText(point);
             }
@@ -963,7 +1434,16 @@
             );
             const photo = point?.photos.find((item) => item.id === target.dataset.photoName);
             if (!photo) return;
-            photo.name = sanitizePhotoFilename(target.value);
+            const filename = sanitizePhotoFilename(target.value);
+            const duplicate = survey.points.some((item) => (item.photos || []).some((other) =>
+                other.id !== photo.id && String(other.name || '').toLowerCase() === filename.toLowerCase()
+            ));
+            if (duplicate) {
+                target.value = photo.name;
+                showToast('Questo nome è già usato da un’altra foto del sopralluogo');
+                return;
+            }
+            photo.name = filename;
             target.value = photo.name;
             scheduleSave(survey);
         }
@@ -1091,6 +1571,24 @@
             .then(exportSurveyCsv)
             .catch((error) => reportError('Esportazione CSV non riuscita', error));
     });
+    $('btnExportZip').addEventListener('click', () => {
+        flushPendingSaves()
+            .then(exportSurveyZip)
+            .catch((error) => reportError('Creazione pacchetto ZIP non riuscita', error));
+    });
+    $('btnExportJson').addEventListener('click', () => {
+        flushPendingSaves()
+            .then(exportSurveyJson)
+            .catch((error) => reportError('Esportazione JSON non riuscita', error));
+    });
+    $('btnBackupJson').addEventListener('click', () => {
+        exportAllSurveysJson()
+            .catch((error) => reportError('Backup JSON non riuscito', error));
+    });
+    $('btnArchiveSurvey').addEventListener('click', () => {
+        toggleSurveyArchive().catch((error) => reportError('Aggiornamento archivio non riuscito', error));
+    });
+    $('btnPrintReport').addEventListener('click', printSurveyReport);
     $('btnDeleteSurvey').addEventListener('click', () => {
         const survey = getCurrentSurvey();
         if (!survey) return;
@@ -1110,6 +1608,13 @@
     });
 
     document.addEventListener('click', (event) => {
+        const surveyViewButton = event.target.closest('[data-survey-view]');
+        if (surveyViewButton) {
+            currentSurveySection = surveyViewButton.dataset.surveyView;
+            activeFilter = 'all';
+            renderSurveyList();
+            return;
+        }
         const filter = event.target.closest('[data-filter]');
         if (filter) {
             activeFilter = filter.dataset.filter;
@@ -1120,6 +1625,14 @@
     });
     document.addEventListener('input', handleFieldEdit);
     document.addEventListener('change', (event) => {
+        if (event.target.matches('#importJsonInput')) {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file) {
+                importSurveysJson(file).catch((error) => reportError('Importazione JSON non riuscita', error));
+            }
+            return;
+        }
         if (event.target.matches('[data-photo-input]')) {
             const pointId = event.target.dataset.photoInput;
             const files = Array.from(event.target.files || []);

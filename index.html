@@ -25,9 +25,8 @@
                 </div>
             </div>
             <div class="header-actions">
-                <button id="appVersion" class="version-badge" type="button" aria-label="Versione applicazione">v1.5</button>
+                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.6</span>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
-                <button id="btnExportCsv" class="hidden header-button" type="button">Esporta CSV</button>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
             </div>
         </div>
@@ -42,10 +41,22 @@
                     <h2 class="page-title">Sopralluoghi</h2>
                     <p class="muted-text">Raccogli dati, note, coordinate e foto anche senza connessione.</p>
                 </div>
-                <button id="btnNewSurvey" class="button-primary" type="button">+ Nuovo sopralluogo</button>
+                <div class="home-actions">
+                    <button id="btnBackupJson" class="button-secondary" type="button">Backup JSON (Tutti)</button>
+                    <label class="button-secondary json-import-picker">
+                        Importa JSON
+                        <input id="importJsonInput" class="hidden" type="file" accept="application/json,.json">
+                    </label>
+                    <button id="btnNewSurvey" class="button-primary" type="button">+ Nuovo sopralluogo</button>
+                </div>
             </div>
 
-            <nav class="filter-bar" aria-label="Filtra sopralluoghi">
+            <nav class="survey-tabs" aria-label="Sezioni sopralluoghi">
+                <button class="filter-chip filter-active" type="button" data-survey-view="active">Sopralluoghi</button>
+                <button class="filter-chip" type="button" data-survey-view="archive">Archivio</button>
+            </nav>
+
+            <nav id="surveyCategoryFilters" class="filter-bar" aria-label="Filtra sopralluoghi">
                 <button class="filter-chip filter-active" type="button" data-filter="all">Tutti</button>
                 <button class="filter-chip" type="button" data-filter="ambiente">Ambiente</button>
                 <button class="filter-chip" type="button" data-filter="sicurezza">Sicurezza</button>
@@ -55,7 +66,7 @@
             <div id="emptyState" class="hidden empty-state">
                 <span class="empty-state-icon" aria-hidden="true">⌖</span>
                 <strong>Nessun sopralluogo salvato</strong>
-                <p>Creane uno per iniziare a registrare elementi di rilievo.</p>
+                <p>Creane uno per iniziare a registrare punti di rilievo.</p>
             </div>
         </section>
 
@@ -66,7 +77,7 @@
                         <h2 id="editorTitle" class="page-title">Sopralluogo</h2>
                         <p class="muted-text">Scheda generica personalizzabile per ogni attività sul campo.</p>
                     </div>
-                    <span id="surveyCategoryBadge" class="category-pill category-environment">Ambiente</span>
+                    <span id="exportBadge" class="export-badge hidden"></span>
                 </div>
                 <div class="field-grid survey-fields">
                     <label class="field-label">Nome sopralluogo
@@ -86,21 +97,30 @@
                     </label>
                 </div>
             </section>
+            <div class="survey-actions">
+                <button id="btnExportCsv" class="button-secondary" type="button">Esporta CSV</button>
+                <button id="btnExportZip" class="button-primary" type="button">Esporta pacchetto (.zip)</button>
+                <button id="btnExportJson" class="button-secondary" type="button">Esporta JSON</button>
+                <button id="btnPrintReport" class="button-secondary" type="button">Report / PDF</button>
+                <button id="btnArchiveSurvey" class="button-secondary" type="button">Archivia / Chiudi</button>
+            </div>
 
             <div class="section-heading points-heading">
                 <div>
-                    <h2 class="section-title">Elementi / rilievi</h2>
-                    <p class="muted-text">Ogni elemento ha orari, GPS, note, foto e strumenti extra indipendenti.</p>
+                    <h2 class="section-title">Punti di rilievo</h2>
+                    <p class="muted-text">Ogni punto ha orari, GPS, note, foto e strumenti extra indipendenti.</p>
                 </div>
-                <button id="btnAddPoint" class="button-primary" type="button">+ Aggiungi rilievo</button>
+                <button id="btnAddPoint" class="button-primary" type="button">+ Aggiungi punto</button>
             </div>
             <div id="pointsList" class="points-list"></div>
             <div id="emptyPoints" class="empty-state">
-                <strong>Nessun elemento aggiunto</strong>
-                <p>Premi “Aggiungi rilievo” per iniziare.</p>
+                <strong>Nessun punto aggiunto</strong>
+                <p>Premi “Aggiungi punto” per iniziare un rilievo.</p>
             </div>
         </section>
     </main>
+
+    <section id="printReport" class="print-report" aria-label="Report sopralluogo"></section>
 
     <div id="newSurveyModal" class="hidden modal-backdrop" role="presentation">
         <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="newSurveyTitle">
