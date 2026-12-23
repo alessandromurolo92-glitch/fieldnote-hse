@@ -25,7 +25,7 @@
                 </div>
             </div>
             <div class="header-actions">
-                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.7</span>
+                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.8</span>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
             </div>
@@ -75,7 +75,7 @@
                 <div class="section-heading">
                     <div>
                         <h2 id="editorTitle" class="page-title">Sopralluogo</h2>
-                        <p class="muted-text">Scheda generica personalizzabile per ogni attività sul campo.</p>
+                        <p id="surveyProfileSummary" class="muted-text">Scheda generica personalizzabile per ogni attività sul campo.</p>
                     </div>
                     <span id="exportBadge" class="export-badge hidden"></span>
                 </div>
@@ -139,6 +139,13 @@
                         <option value="ambiente">Ambiente</option>
                         <option value="sicurezza">Sicurezza</option>
                     </select>
+                </label>
+                <label id="newSurveySafetyProfileWrap" class="field-label hidden">Scheda Sicurezza
+                    <select id="newSurveySafetyProfile" class="form-control">
+                        <option value="generic">Generico</option>
+                        <option value="noise-vibration">Rumore + Vibrazioni (Mezzi / Utensili)</option>
+                    </select>
+                    <span class="muted-text">La scheda dedicata registra separatamente tempi e riferimenti di rumore e vibrazioni.</span>
                 </label>
                 <div class="modal-actions">
                     <button type="button" class="button-secondary" data-action="close-new-survey">Annulla</button>

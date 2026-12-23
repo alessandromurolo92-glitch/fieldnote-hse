@@ -1,4 +1,4 @@
-const CACHE_NAME = 'fieldnote-hse-v8';
+const CACHE_NAME = 'fieldnote-hse-v9';
 const CACHE_PREFIX = 'fieldnote-hse-';
 const ASSETS = [
   './',

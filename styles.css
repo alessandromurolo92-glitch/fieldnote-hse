@@ -297,6 +297,16 @@ svg {
 .form-control{display:block;width:100%;min-height:2.65rem;padding:.6rem .7rem;border:1px solid #cbd5e1;border-radius:.7rem;background:#f8fafc;color:#0f172a;font-size:.9rem;font-weight:500}
 .form-control:focus{border-color:#118A30;background:#fff;outline:2px solid rgba(17,138,48,.2);outline-offset:1px}
 textarea.form-control{min-height:5rem;resize:vertical}
+.exposure-field{padding:.75rem;border:2px solid #fbbf24;border-radius:.8rem;background:#fffbeb;color:#78350f}
+.exposure-field .form-control{border-color:#fcd34d;background:#fff}
+.field-hint{color:#92400e;font-size:.7rem;font-weight:500;line-height:1.35}
+.safety-identity{padding:.8rem;border:1px solid #fcd34d;border-radius:.9rem;background:#fffbeb}
+.safety-samples{display:grid;gap:.7rem}
+.safety-sample{overflow:hidden;border:1px solid #fcd34d;border-left:4px solid #d97706;border-radius:.8rem;background:#fff}
+.safety-sample-vibration{border-left-color:#b45309}
+.safety-sample-toggle{display:flex;align-items:center;gap:.65rem;padding:.75rem;background:#fffbeb;color:#92400e;cursor:pointer}
+.safety-sample-toggle input{width:1.1rem;height:1.1rem;accent-color:#d97706}
+.safety-sample-fields{padding:.75rem}
 .points-heading{margin:.4rem .1rem}
 .point-card{display:grid;gap:1rem;padding:1rem}
 .point-heading{align-items:flex-end;padding-bottom:.25rem;border-bottom:1px solid #e2e8f0}

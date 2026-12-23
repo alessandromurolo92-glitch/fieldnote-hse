@@ -124,14 +124,16 @@
     }
 
     function utmReadoutText(point) {
+        const code = String(point.epsg || '').replace(/^EPSG:/i, '');
         const easting = Number(point.utmEasting);
         const northing = Number(point.utmNorthing);
-        if (!point.epsg || String(point.utmEasting ?? '').trim() === ''
+        if (!['32632', '32633'].includes(code) || String(point.utmEasting ?? '').trim() === ''
             || String(point.utmNorthing ?? '').trim() === ''
             || !Number.isFinite(easting) || !Number.isFinite(northing)) {
-            return 'Acquisisci il GPS o inserisci le coordinate UTM.';
+            return 'Acquisisci il GPS per calcolare automaticamente il sistema UTM.';
         }
-        return `EPSG:${point.epsg} · Est ${easting.toFixed(2)} m · Nord ${northing.toFixed(2)} m`;
+        const zone = code.slice(-2);
+        return `UTM ${zone}N · E ${Math.round(easting)} m · N ${Math.round(northing)} m`;
     }
 
     function toLocalDateTime(value) {
@@ -369,9 +371,27 @@
             photos: [],
             extrasEnabled: false,
             counters: [],
-            measure: { value: '', unit: '' },
-            exposureTime: ''
+            exposureTime: '',
+            safetyType: 'mezzo',
+            equipmentRef: '',
+            operatorRole: '',
+            workCondition: '',
+            noiseEnabled: false,
+            noiseStartedAt: '',
+            noiseEndedAt: '',
+            noiseDuration: '',
+            noiseReference: '',
+            vibrationEnabled: false,
+            vibrationType: 'hav',
+            vibrationStartedAt: '',
+            vibrationEndedAt: '',
+            vibrationDuration: '',
+            vibrationReference: ''
         };
+    }
+
+    function isNoiseVibrationSurvey(survey) {
+        return survey?.category === 'sicurezza' && survey.safetyProfile === 'noise-vibration';
     }
 
     function migrateLegacySurvey(legacy, index) {
@@ -447,6 +467,13 @@
 
     function normalizeSurveySchema(survey) {
         let changed = false;
+        const safetyProfile = survey.category === 'sicurezza' && survey.safetyProfile === 'noise-vibration'
+            ? 'noise-vibration'
+            : 'generic';
+        if (survey.safetyProfile !== safetyProfile) {
+            survey.safetyProfile = safetyProfile;
+            changed = true;
+        }
         (survey.points || []).forEach((point) => {
             const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
             const hasStoredUtm = ['32632', '32633'].includes(epsg)
@@ -523,6 +550,35 @@
             });
             if (typeof point.exposureTime !== 'string') {
                 point.exposureTime = '';
+                changed = true;
+            }
+            const stringFields = [
+                'equipmentRef', 'operatorRole', 'workCondition',
+                'noiseStartedAt', 'noiseEndedAt', 'noiseDuration', 'noiseReference',
+                'vibrationStartedAt', 'vibrationEndedAt', 'vibrationDuration', 'vibrationReference'
+            ];
+            stringFields.forEach((field) => {
+                if (typeof point[field] !== 'string') {
+                    point[field] = String(point[field] ?? '');
+                    changed = true;
+                }
+            });
+            if (!['mezzo', 'utensile'].includes(point.safetyType)) {
+                point.safetyType = 'mezzo';
+                changed = true;
+            }
+            if (typeof point.noiseEnabled !== 'boolean') {
+                point.noiseEnabled = ['noiseStartedAt', 'noiseEndedAt', 'noiseDuration', 'noiseReference']
+                    .some((field) => Boolean(point[field]));
+                changed = true;
+            }
+            if (typeof point.vibrationEnabled !== 'boolean') {
+                point.vibrationEnabled = ['vibrationStartedAt', 'vibrationEndedAt', 'vibrationDuration', 'vibrationReference']
+                    .some((field) => Boolean(point[field]));
+                changed = true;
+            }
+            if (point.vibrationType !== 'hav' && point.vibrationType !== 'wbv') {
+                point.vibrationType = 'hav';
                 changed = true;
             }
         });
@@ -644,6 +700,9 @@
         $('surveyNotes').value = survey.notes || '';
         $('headerSubtitle').textContent = survey.category === 'sicurezza' ? 'Sopralluogo · Sicurezza' : 'Sopralluogo · Ambiente';
         $('editorTitle').textContent = survey.name || 'Sopralluogo senza nome';
+        $('surveyProfileSummary').textContent = isNoiseVibrationSurvey(survey)
+            ? 'Rumore + Vibrazioni · Mezzi / Utensili'
+            : 'Scheda generica personalizzabile per ogni attività sul campo.';
         updateSurveyCategoryStyle(survey.category);
         updateExportBadge(survey);
         $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Sposta in Archivio';
@@ -709,8 +768,94 @@
         cleanPhotoUrls();
     }
 
+    function renderSafetySampleSection(pointId, point, section) {
+        const isNoise = section === 'noise';
+        const prefix = isNoise ? 'noise' : 'vibration';
+        const enabled = Boolean(point[`${prefix}Enabled`]);
+        const title = isNoise ? 'Rumore rilevato' : 'Vibrazioni rilevate';
+        const startField = `${prefix}StartedAt`;
+        const endField = `${prefix}EndedAt`;
+        const durationField = `${prefix}Duration`;
+        const referenceField = `${prefix}Reference`;
+        const typeField = `${prefix}Type`;
+        const typePicker = isNoise ? '' : `
+            <label class="field-label">Tipo vibrazione
+                <select class="form-control" data-point-id="${pointId}" data-point-field="${typeField}">
+                    <option value="hav" ${point.vibrationType === 'hav' ? 'selected' : ''}>HAV (Mano-Braccio)</option>
+                    <option value="wbv" ${point.vibrationType === 'wbv' ? 'selected' : ''}>WBV (Corpo Intero)</option>
+                </select>
+            </label>
+        `;
+        return `
+            <section class="safety-sample safety-sample-${prefix}">
+                <label class="safety-sample-toggle">
+                    <input type="checkbox" data-point-id="${pointId}" data-point-field="${prefix}Enabled" ${enabled ? 'checked' : ''}>
+                    <strong>${title}</strong>
+                </label>
+                <div class="field-grid safety-sample-fields ${enabled ? '' : 'hidden'}" data-${prefix}-panel="${pointId}">
+                    ${typePicker}
+                    <label class="field-label">Inizio ${isNoise ? 'Rumore' : 'Vibrazioni'}
+                        <input class="form-control" type="datetime-local" value="${escapeHtml(point[startField])}" data-point-id="${pointId}" data-point-field="${startField}">
+                    </label>
+                    <label class="field-label">Fine ${isNoise ? 'Rumore' : 'Vibrazioni'}
+                        <span class="field-inline">
+                            <input class="form-control" type="datetime-local" value="${escapeHtml(point[endField])}" data-point-id="${pointId}" data-point-field="${endField}">
+                            <button type="button" class="button-secondary" data-action="mark-safety-end" data-point-id="${pointId}" data-time-field="${endField}">Segna fine</button>
+                        </span>
+                    </label>
+                    <label class="field-label">Durata ${isNoise ? 'Rumore' : 'Vibrazioni'}
+                        <input class="form-control" type="text" value="${escapeHtml(point[durationField])}" data-point-id="${pointId}" data-point-field="${durationField}" placeholder="Es. 15 min">
+                    </label>
+                    <label class="field-label">Rif. file / misura ${isNoise ? 'fonometro' : 'accelerometro'}
+                        <input class="form-control" type="text" value="${escapeHtml(point[referenceField])}" data-point-id="${pointId}" data-point-field="${referenceField}" placeholder="Es. file o ID campione">
+                    </label>
+                </div>
+            </section>
+        `;
+    }
+
     function renderPoint(survey, point) {
         const pointId = escapeHtml(point.id);
+        const isSpecialSafety = isNoiseVibrationSurvey(survey);
+        const safetyFields = survey.category === 'sicurezza'
+            ? `<label class="field-label exposure-field">Tempo di esposizione / utilizzo
+                    <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 2h 30m oppure 45 min">
+                    <span class="field-hint">Durata complessiva dell’esposizione, distinta dai campioni strumentali.</span>
+                </label>`
+            : '';
+        const safetyIdentity = isSpecialSafety ? `
+            <section class="safety-identity">
+                <div class="field-grid">
+                    <label class="field-label">Tipo
+                        <select class="form-control" data-point-id="${pointId}" data-point-field="safetyType">
+                            <option value="mezzo" ${point.safetyType === 'mezzo' ? 'selected' : ''}>Mezzo</option>
+                            <option value="utensile" ${point.safetyType === 'utensile' ? 'selected' : ''}>Utensile</option>
+                        </select>
+                    </label>
+                    <label class="field-label">Modello / Targa / Matricola
+                        <input class="form-control" type="text" value="${escapeHtml(point.equipmentRef)}" data-point-id="${pointId}" data-point-field="equipmentRef" placeholder="Es. modello, targa o matricola">
+                    </label>
+                    <label class="field-label">Operatore / Mansione
+                        <input class="form-control" type="text" value="${escapeHtml(point.operatorRole)}" data-point-id="${pointId}" data-point-field="operatorRole" placeholder="Es. operatore escavatore">
+                    </label>
+                    ${safetyFields}
+                    <label class="field-label field-wide">Condizione / Fase di lavoro
+                        <input class="form-control" type="text" value="${escapeHtml(point.workCondition)}" data-point-id="${pointId}" data-point-field="workCondition" placeholder="Es. guida su sterrato, taglio, minimo, carico">
+                    </label>
+                </div>
+            </section>
+        ` : '';
+        const commonTimes = isSpecialSafety ? '' : `
+            <label class="field-label">Data/ora inizio
+                <input class="form-control" type="datetime-local" value="${escapeHtml(point.startedAt)}" data-point-id="${pointId}" data-point-field="startedAt">
+            </label>
+            <label class="field-label">Ora fine
+                <span class="field-inline">
+                    <input class="form-control" type="datetime-local" value="${escapeHtml(point.endedAt)}" data-point-id="${pointId}" data-point-field="endedAt">
+                    <button type="button" class="button-secondary" data-action="mark-end" data-point-id="${pointId}">Segna fine</button>
+                </span>
+            </label>
+        `;
         const counters = (point.counters || []).map((counter) => `
             <div class="counter-card">
                 <label class="field-label">Nome contatore
@@ -748,31 +893,18 @@
                 </div>
 
                 <div class="field-grid">
-                    <label class="field-label">Data/ora inizio
-                        <input class="form-control" type="datetime-local" value="${escapeHtml(point.startedAt)}" data-point-id="${pointId}" data-point-field="startedAt">
-                    </label>
-                    <label class="field-label">Ora fine
-                        <span class="field-inline">
-                            <input class="form-control" type="datetime-local" value="${escapeHtml(point.endedAt)}" data-point-id="${pointId}" data-point-field="endedAt">
-                            <button type="button" class="button-secondary" data-action="mark-end" data-point-id="${pointId}">Segna fine</button>
-                        </span>
-                    </label>
-                    <label class="field-label">EPSG
-                        <select class="form-control" data-point-id="${pointId}" data-point-field="epsg">
-                            <option value="" ${point.epsg ? '' : 'selected'}>Seleziona sistema</option>
-                            <option value="32632" ${String(point.epsg) === '32632' ? 'selected' : ''}>EPSG:32632</option>
-                            <option value="32633" ${String(point.epsg) === '32633' ? 'selected' : ''}>EPSG:32633</option>
-                        </select>
-                    </label>
-                    <label class="field-label">UTM Est (m)
-                        <input class="form-control" type="number" inputmode="decimal" step="0.01" placeholder="Es. 368218.80" value="${escapeHtml(point.utmEasting)}" data-point-id="${pointId}" data-point-field="utmEasting">
-                    </label>
-                    <label class="field-label">UTM Nord (m)
-                        <input class="form-control" type="number" inputmode="decimal" step="0.01" placeholder="Es. 4689877.22" value="${escapeHtml(point.utmNorthing)}" data-point-id="${pointId}" data-point-field="utmNorthing">
-                    </label>
+                    ${commonTimes}
+                    ${safetyFields && !isSpecialSafety ? safetyFields : ''}
                     <div class="utm-readout" data-utm-for="${pointId}" role="status">${escapeHtml(utmReadoutText(point))}</div>
                 </div>
                 <button type="button" class="button-secondary gps-button" data-action="get-gps" data-point-id="${pointId}">Acquisisci coordinate GPS</button>
+                ${safetyIdentity}
+                ${isSpecialSafety ? `
+                    <div class="safety-samples">
+                        ${renderSafetySampleSection(pointId, point, 'noise')}
+                        ${renderSafetySampleSection(pointId, point, 'vibration')}
+                    </div>
+                ` : ''}
 
                 <label class="field-label">Note libere
                     <textarea class="form-control" rows="3" data-point-id="${pointId}" data-point-field="note" placeholder="Osservazioni dell’elemento...">${escapeHtml(point.note)}</textarea>
@@ -802,17 +934,13 @@
                             <button type="button" class="button-secondary" data-action="counter-add" data-point-id="${pointId}">+ Aggiungi contatore</button>
                         </div>
                     </div>
-                    <div class="extra-tool">
-                        <label class="field-label">Valore rapido
-                            <input class="form-control" type="text" value="${escapeHtml(point.measure?.value || '')}" data-point-id="${pointId}" data-point-field="measureValue" placeholder="Es. 85">
-                        </label>
-                        <label class="field-label">Unità
-                            <input class="form-control" type="text" value="${escapeHtml(point.measure?.unit || '')}" data-point-id="${pointId}" data-point-field="measureUnit" placeholder="Es. dB(A), m/s², V/m">
-                        </label>
-                        <label class="field-label">Tempo esposizione / utilizzo
-                            <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 1h 30m oppure 45 min">
-                        </label>
-                    </div>
+                    ${survey.category !== 'sicurezza' ? `
+                        <div class="extra-tool">
+                            <label class="field-label">Tempo esposizione / utilizzo
+                                <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 1h 30m oppure 45 min">
+                            </label>
+                        </div>
+                    ` : ''}
                 </section>
             </article>
         `;
@@ -823,16 +951,21 @@
     }
 
     function updatePointField(point, field, value) {
-        if (field === 'measureValue') {
-            point.measure = point.measure || { value: '', unit: '' };
-            point.measure.value = value;
-        } else if (field === 'measureUnit') {
-            point.measure = point.measure || { value: '', unit: '' };
-            point.measure.unit = value;
-        } else if (field === 'extrasEnabled') {
+        if (field === 'extrasEnabled') {
             point.extrasEnabled = Boolean(value);
             const panel = document.querySelector(`[data-extra-panel="${CSS.escape(point.id)}"]`);
             if (panel) panel.classList.toggle('hidden', !point.extrasEnabled);
+        } else if (field === 'noiseEnabled' || field === 'vibrationEnabled') {
+            point[field] = Boolean(value);
+            const prefix = field === 'noiseEnabled' ? 'noise' : 'vibration';
+            const startedAtField = `${prefix}StartedAt`;
+            if (point[field] && !point[startedAtField]) {
+                point[startedAtField] = localDateTime();
+                const startInput = pointDate(point, startedAtField);
+                if (startInput) startInput.value = point[startedAtField];
+            }
+            const panel = document.querySelector(`[data-${prefix}-panel="${CSS.escape(point.id)}"]`);
+            if (panel) panel.classList.toggle('hidden', !point[field]);
         } else {
             point[field] = value;
         }
@@ -847,10 +980,14 @@
             return;
         }
 
+        const category = $('newSurveyCategory').value;
         const survey = {
             id: newId('survey'),
             name,
-            category: $('newSurveyCategory').value,
+            category,
+            safetyProfile: category === 'sicurezza' && $('newSurveySafetyProfile').value === 'noise-vibration'
+                ? 'noise-vibration'
+                : 'generic',
             date: localDate(),
             notes: '',
             points: [],
@@ -861,6 +998,7 @@
         surveys.unshift(survey);
         $('newSurveyModal').classList.add('hidden');
         $('newSurveyForm').reset();
+        updateNewSurveySafetyProfileVisibility();
         openSurvey(survey.id);
         showToast('Sopralluogo creato');
     }
@@ -869,9 +1007,17 @@
         const survey = getCurrentSurvey();
         if (!survey) return;
         survey.points = survey.points || [];
-        survey.points.push(makePoint(nextPointCode(survey.points)));
+        const point = makePoint(nextPointCode(survey.points));
+        if (isNoiseVibrationSurvey(survey)) point.startedAt = '';
+        survey.points.push(point);
         renderPoints();
         scheduleSave(survey);
+    }
+
+    function updateNewSurveySafetyProfileVisibility() {
+        const isSafety = $('newSurveyCategory').value === 'sicurezza';
+        $('newSurveySafetyProfileWrap').classList.toggle('hidden', !isSafety);
+        if (!isSafety) $('newSurveySafetyProfile').value = 'generic';
     }
 
     function pointDate(point, key) {
@@ -888,6 +1034,22 @@
         if (input) input.value = point.endedAt;
         scheduleSave(survey);
         showToast('Ora di fine registrata');
+    }
+
+    function markSafetyEnd(pointId, field) {
+        const endFields = {
+            noiseEndedAt: 'Fine Rumore',
+            vibrationEndedAt: 'Fine Vibrazioni'
+        };
+        const label = endFields[field];
+        const survey = getCurrentSurvey();
+        const point = findPoint(survey, pointId);
+        if (!point || !label) return;
+        point[field] = localDateTime();
+        const input = pointDate(point, field);
+        if (input) input.value = point[field];
+        scheduleSave(survey);
+        showToast(`${label} registrata`);
     }
 
     function requestCoordinates(pointId) {
@@ -907,12 +1069,6 @@
                 point.epsg = String(utm.epsg);
                 point.utmEasting = utm.easting;
                 point.utmNorthing = utm.northing;
-                const epsgInput = pointDate(point, 'epsg');
-                const eastingInput = pointDate(point, 'utmEasting');
-                const northingInput = pointDate(point, 'utmNorthing');
-                if (epsgInput) epsgInput.value = point.epsg;
-                if (eastingInput) eastingInput.value = point.utmEasting.toFixed(2);
-                if (northingInput) northingInput.value = point.utmNorthing.toFixed(2);
                 const readout = document.querySelector(`[data-utm-for="${CSS.escape(point.id)}"]`);
                 if (readout) readout.textContent = utmReadoutText(point);
                 scheduleSave(survey);
@@ -1033,16 +1189,20 @@
     function buildSurveyCsv(survey) {
         const headers = [
             'Elemento', 'Data', 'Ora_Inizio', 'Ora_Fine',
-            'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note', 'Contatori',
-            'Valore_Unita', 'Tempo_Esposizione', 'File_Foto'
+            'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Tipo_Scheda', 'Tipo',
+            'Modello_Targa_Matricola', 'Operatore_Mansione', 'Tempo_Esposizione_Utilizzo',
+            'Condizione_Fase_Lavoro', 'Rumore_Rilevato', 'Inizio_Rumore', 'Fine_Rumore',
+            'Durata_Rumore', 'Rif_File_Misura_Fonometro', 'Vibrazioni_Rilevate', 'Tipo_Vibrazione',
+            'Inizio_Vibrazioni', 'Fine_Vibrazioni', 'Durata_Vibrazioni', 'Rif_File_Misura_Accelerometro',
+            'Note', 'Contatori', 'File_Foto'
         ];
         const rows = (survey.points || []).map((point) => {
             const start = (point.startedAt || '').split('T');
             const end = (point.endedAt || '').split('T');
+            const specialProfile = isNoiseVibrationSurvey(survey);
             const counters = (point.counters || [])
                 .map((counter) => `${counter.name || 'Contatore'}: ${Number(counter.value) || 0}`)
                 .join('; ');
-            const valueUnit = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ');
             const hasEasting = String(point.utmEasting ?? '').trim() !== '';
             const hasNorthing = String(point.utmNorthing ?? '').trim() !== '';
             const easting = Number(point.utmEasting);
@@ -1052,13 +1212,32 @@
                 start[0] || survey.date || '',
                 start[1] || '',
                 end[1] || '',
-                point.epsg ? `EPSG:${point.epsg}` : '',
+                point.epsg ? String(point.epsg).replace(/^EPSG:/i, '') : '',
                 hasEasting && Number.isFinite(easting) ? easting.toFixed(2) : '',
                 hasNorthing && Number.isFinite(northing) ? northing.toFixed(2) : '',
+                survey.category === 'sicurezza'
+                    ? (specialProfile ? 'Rumore + Vibrazioni (Mezzi / Utensili)' : 'Generico')
+                    : '',
+                specialProfile ? (point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo') : '',
+                specialProfile ? point.equipmentRef : '',
+                specialProfile ? point.operatorRole : '',
+                point.exposureTime || '',
+                specialProfile ? point.workCondition : '',
+                specialProfile ? (point.noiseEnabled ? 'Sì' : 'No') : '',
+                specialProfile ? point.noiseStartedAt : '',
+                specialProfile ? point.noiseEndedAt : '',
+                specialProfile ? point.noiseDuration : '',
+                specialProfile ? point.noiseReference : '',
+                specialProfile ? (point.vibrationEnabled ? 'Sì' : 'No') : '',
+                specialProfile && point.vibrationEnabled
+                    ? (point.vibrationType === 'wbv' ? 'WBV (Corpo Intero)' : 'HAV (Mano-Braccio)')
+                    : '',
+                specialProfile ? point.vibrationStartedAt : '',
+                specialProfile ? point.vibrationEndedAt : '',
+                specialProfile ? point.vibrationDuration : '',
+                specialProfile ? point.vibrationReference : '',
                 point.note,
                 counters,
-                valueUnit,
-                point.exposureTime || '',
                 (point.photos || []).map((photo) => photo.name).join(' | ')
             ].map(csvCell).join(';');
         });
@@ -1381,26 +1560,53 @@
     async function buildReportMarkup(survey, photoSource) {
         const category = survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente';
         const categoryClass = survey.category === 'sicurezza' ? 'report-safety' : 'report-environment';
+        const specialProfile = isNoiseVibrationSurvey(survey);
         const points = await Promise.all((survey.points || []).map(async (point) => {
             const counters = (point.counters || [])
                 .map((counter) => `${escapeHtml(counter.name || 'Contatore')}: ${Number(counter.value) || 0}`)
                 .join('; ') || '—';
-            const measure = [point.measure?.value, point.measure?.unit].filter(Boolean).join(' ') || '—';
             const photos = await Promise.all((point.photos || []).map(async (photo) => `
                 <figure class="report-photo">
                     <img src="${escapeHtml(await photoSource(photo))}" alt="${escapeHtml(photo.name)}">
                     <figcaption>${escapeHtml(photo.name)}</figcaption>
                 </figure>
             `));
+            const specialRows = specialProfile ? `
+                <tr><th>Tipo</th><td>${point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo'}</td></tr>
+                <tr><th>Modello / Targa / Matricola</th><td>${escapeHtml(point.equipmentRef || '—')}</td></tr>
+                <tr><th>Operatore / Mansione</th><td>${escapeHtml(point.operatorRole || '—')}</td></tr>
+                <tr><th>Condizione / Fase di lavoro</th><td>${escapeHtml(point.workCondition || '—')}</td></tr>
+                <tr><th>Rumore rilevato</th><td>${point.noiseEnabled ? 'Sì' : 'No'}</td></tr>
+                <tr><th>Inizio Rumore</th><td>${escapeHtml(point.noiseStartedAt || '—')}</td></tr>
+                <tr><th>Fine Rumore</th><td>${escapeHtml(point.noiseEndedAt || '—')}</td></tr>
+                <tr><th>Durata Rumore</th><td>${escapeHtml(point.noiseDuration || '—')}</td></tr>
+                <tr><th>Rif. file / misura fonometro</th><td>${escapeHtml(point.noiseReference || '—')}</td></tr>
+                <tr><th>Vibrazioni rilevate</th><td>${point.vibrationEnabled ? 'Sì' : 'No'}</td></tr>
+                <tr><th>Tipo vibrazione</th><td>${point.vibrationEnabled ? (point.vibrationType === 'wbv' ? 'WBV (Corpo Intero)' : 'HAV (Mano-Braccio)') : '—'}</td></tr>
+                <tr><th>Inizio Vibrazioni</th><td>${escapeHtml(point.vibrationStartedAt || '—')}</td></tr>
+                <tr><th>Fine Vibrazioni</th><td>${escapeHtml(point.vibrationEndedAt || '—')}</td></tr>
+                <tr><th>Durata Vibrazioni</th><td>${escapeHtml(point.vibrationDuration || '—')}</td></tr>
+                <tr><th>Rif. file / misura accelerometro</th><td>${escapeHtml(point.vibrationReference || '—')}</td></tr>
+            ` : '';
+            const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
+            const zone = epsg.slice(-2);
+            const easting = Number(point.utmEasting);
+            const northing = Number(point.utmNorthing);
+            const hasCoordinates = String(point.utmEasting ?? '').trim() !== ''
+                && String(point.utmNorthing ?? '').trim() !== ''
+                && Number.isFinite(easting) && Number.isFinite(northing);
+            const coordinateText = ['32632', '32633'].includes(epsg) && hasCoordinates
+                ? `UTM ${zone}N · E ${Math.round(easting)} m · N ${Math.round(northing)} m · EPSG:${epsg}`
+                : '—';
             return `
                 <article class="report-point ${survey.category === 'sicurezza' ? 'report-point-safety' : 'report-point-environment'}">
                     <h3>${escapeHtml(point.code || 'Elemento')}</h3>
                     <table class="report-table"><tbody>
-                        <tr><th>Inizio / fine</th><td>${escapeHtml(point.startedAt || '—')} / ${escapeHtml(point.endedAt || '—')}</td></tr>
-                        <tr><th>Tempo esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>
-                        <tr><th>Coordinate UTM</th><td>${point.epsg ? `EPSG:${escapeHtml(point.epsg)}` : '—'} · Est ${escapeHtml(point.utmEasting ?? '—')} m · Nord ${escapeHtml(point.utmNorthing ?? '—')} m</td></tr>
+                        ${specialProfile ? '' : `<tr><th>Inizio / fine</th><td>${escapeHtml(point.startedAt || '—')} / ${escapeHtml(point.endedAt || '—')}</td></tr>`}
+                        <tr><th>Tempo di esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>
+                        <tr><th>Coordinate UTM</th><td>${escapeHtml(coordinateText)}</td></tr>
+                        ${specialRows}
                         <tr><th>Contatori</th><td>${counters}</td></tr>
-                        <tr><th>Valore / unità</th><td>${escapeHtml(measure)}</td></tr>
                         <tr><th>Note</th><td>${escapeHtml(point.note || '—')}</td></tr>
                     </tbody></table>
                     ${photos.length ? `<div class="report-photos">${photos.join('')}</div>` : ''}
@@ -1411,6 +1617,7 @@
             <header class="report-header ${categoryClass}">
                 <h1>${escapeHtml(survey.name || 'Sopralluogo senza nome')}</h1>
                 <p><strong>${category}</strong> · ${escapeHtml(survey.date || '—')}</p>
+                ${specialProfile ? '<p>Rumore + Vibrazioni · Mezzi / Utensili</p>' : ''}
                 ${survey.notes ? `<p class="report-notes">${escapeHtml(survey.notes)}</p>` : ''}
             </header>
             <h2>Elementi / rilievi</h2>
@@ -1486,10 +1693,15 @@ h2{margin-top:22px}
             if (field === 'name') {
                 $('editorTitle').textContent = target.value || 'Sopralluogo senza nome';
             } else if (field === 'category') {
+                if (target.value !== 'sicurezza') survey.safetyProfile = 'generic';
                 $('headerSubtitle').textContent = target.value === 'sicurezza'
                     ? 'Sopralluogo · Sicurezza'
                     : 'Sopralluogo · Ambiente';
+                $('surveyProfileSummary').textContent = isNoiseVibrationSurvey(survey)
+                    ? 'Rumore + Vibrazioni · Mezzi / Utensili'
+                    : 'Scheda generica personalizzabile per ogni attività sul campo.';
                 updateSurveyCategoryStyle(target.value);
+                renderPoints();
             }
             scheduleSave(survey);
             return;
@@ -1569,6 +1781,8 @@ h2{margin-top:22px}
             addPoint();
         } else if (action === 'mark-end') {
             markEnd(pointId);
+        } else if (action === 'mark-safety-end') {
+            markSafetyEnd(pointId, button.dataset.timeField);
         } else if (action === 'get-gps') {
             await requestCoordinates(pointId);
         } else if (action === 'counter-add') {
@@ -1650,9 +1864,11 @@ h2{margin-top:22px}
     });
 
     $('btnNewSurvey').addEventListener('click', () => {
+        updateNewSurveySafetyProfileVisibility();
         $('newSurveyModal').classList.remove('hidden');
         $('newSurveyName').focus();
     });
+    $('newSurveyCategory').addEventListener('change', updateNewSurveySafetyProfileVisibility);
     $('btnBack').addEventListener('click', () => {
         flushPendingSaves()
             .then(renderHome)
