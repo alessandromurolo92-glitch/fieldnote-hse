@@ -3,69 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <meta name="theme-color" content="#1B4332">
+    <meta name="theme-color" content="#118A30">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="FieldNote HSE">
     <meta name="mobile-web-app-capable" content="yes">
     <title>FieldNote HSE — Sopralluoghi & Rilievi</title>
 
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-
-    <!-- Google Fonts: Inter -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
+    <link rel="stylesheet" href="./styles.css">
     <link rel="manifest" href="manifest.json">
-<link rel="icon" type="image/svg+xml" href="icon.svg">
-
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
-                    colors: {
-                        forest: {
-                            50: '#ECF8EF',
-                            100: '#D0F0D8',
-                            600: '#16A33B',
-                            700: '#118A30',
-                            800: '#0C6623'
-                        },
-                        amberhse: {
-                            50: '#FFFBEB',
-                            100: '#FEF3C7',
-                            600: '#D97706',
-                            700: '#B45309',
-                            800: '#92400E'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
-
-    <style>
-        body {
-            font-family: 'Inter', system-ui, -apple-system, sans-serif;
-            background-color: #F4F6F8;
-            color: #0F172A;
-            -webkit-tap-highlight-color: transparent;
-        }
-        /* Nasconde scrollbar orizzontali superflue */
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-        /* Transizioni pulite */
-        .fade-in { animation: fadeIn 0.2s ease-out; }
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(4px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-        /* Pulsanti di campo ad alto contrasto */
-        .tap-btn:active { transform: scale(0.97); }
-    </style>
+    <link rel="icon" type="image/svg+xml" href="icon.svg">
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -2109,7 +2056,9 @@
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').catch((error) => {
+        console.error('Impossibile registrare il service worker:', error);
+      });
     });
   }
 </script>
