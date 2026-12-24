@@ -291,6 +291,22 @@ svg {
 .survey-view-safety .point-code,.survey-view-safety .counter-value{color:#B45309}
 .panel{padding:1rem}
 .survey-fields{margin-top:1rem}
+.reference-materials{display:grid;gap:.65rem;margin-top:1rem;padding-top:1rem;border-top:1px solid #e2e8f0}
+.reference-upload{display:grid;grid-template-columns:minmax(0,1fr);align-items:end;gap:.65rem}
+.reference-picker{position:relative;overflow:hidden}
+.reference-picker input{position:absolute;width:1px;height:1px;opacity:0}
+.reference-warning{padding:.55rem .7rem;border:1px solid #fbbf24;border-radius:.65rem;background:#fffbeb;color:#92400e;font-size:.75rem}
+.reference-list{display:grid;gap:.45rem}
+.reference-item{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.55rem .65rem;border:1px solid #e2e8f0;border-radius:.7rem;background:#f8fafc}
+.reference-item a{min-width:0;color:#0369a1;font-size:.8rem;font-weight:700;overflow-wrap:anywhere}
+.reference-item .button-danger{min-height:2rem;padding:.35rem .55rem;font-size:.72rem}
+.custom-fields{display:grid;gap:.6rem;padding:.8rem;border:1px solid #d0f0d8;border-radius:.8rem;background:#f4fbf5}
+.custom-field-list{display:grid;gap:.5rem}
+.custom-field-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end;gap:.45rem}
+.custom-field-row .button-danger{min-height:2.65rem;padding:.45rem .6rem}
+.custom-fields-actions{display:flex;flex-wrap:wrap;gap:.45rem}
+.custom-field-empty{color:#64748b;font-size:.75rem}
+.report-custom-fields{margin-top:.5rem}
 .field-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:.8rem}
 .field-wide{grid-column:1 / -1}
 .field-label{display:flex;min-width:0;flex-direction:column;gap:.35rem;color:#334155;font-size:.78rem;font-weight:700}
@@ -382,6 +398,7 @@ textarea.form-control{min-height:5rem;resize:vertical}
 @media (min-width:640px) {
     .field-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
     .extra-tools{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .reference-upload{grid-template-columns:minmax(0,1fr) auto}
     .panel{padding:1.25rem}
     .point-card{padding:1.25rem}
 }
@@ -394,6 +411,8 @@ textarea.form-control{min-height:5rem;resize:vertical}
     .points-heading{align-items:flex-start;flex-direction:column}
     .point-heading{align-items:flex-end}
     .field-inline{align-items:stretch;flex-direction:column}
+    .custom-field-row{grid-template-columns:minmax(0,1fr)}
+    .reference-item{align-items:flex-start}
 }
 
 @media (prefers-reduced-motion:reduce) {

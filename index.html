@@ -25,7 +25,7 @@
                 </div>
             </div>
             <div class="header-actions">
-                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.8</span>
+                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.9</span>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
             </div>
@@ -96,6 +96,25 @@
                         <textarea id="surveyNotes" class="form-control" rows="3" data-survey-field="notes" placeholder="Contesto, riferimenti o informazioni generali..."></textarea>
                     </label>
                 </div>
+                <section class="reference-materials" aria-labelledby="referenceMaterialsTitle">
+                    <div class="section-heading">
+                        <div>
+                            <h3 id="referenceMaterialsTitle" class="section-title">Materiale di riferimento / Planimetrie</h3>
+                            <p class="muted-text">File salvati solo su questo dispositivo e consultabili offline.</p>
+                        </div>
+                    </div>
+                    <div class="reference-upload">
+                        <label class="field-label">Nome / etichetta descrittiva
+                            <input id="referenceMaterialLabel" class="form-control" type="text" maxlength="160" placeholder="Es. Planimetria rete fognaria">
+                        </label>
+                        <label class="button-secondary reference-picker">
+                            Aggiungi immagini o PDF
+                            <input id="referenceMaterialInput" type="file" accept="image/png,image/jpeg,application/pdf,.png,.jpg,.jpeg,.pdf" multiple>
+                        </label>
+                    </div>
+                    <p id="referenceMaterialWarning" class="reference-warning hidden" role="status">File superiore a 15 MB: verifica lo spazio disponibile nel browser.</p>
+                    <div id="referenceMaterialList" class="reference-list"></div>
+                </section>
             </section>
             <div class="survey-actions">
                 <button id="btnExportData" class="button-primary" type="button">Esporta Dati</button>

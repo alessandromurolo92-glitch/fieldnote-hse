@@ -2,9 +2,10 @@
     'use strict';
 
     const DB_NAME = 'fieldnote_hse_app_db';
-    const DB_VERSION = 1;
+    const DB_VERSION = 2;
     const SURVEY_STORE = 'surveys';
     const META_STORE = 'meta';
+    const MATERIAL_STORE = 'referenceMaterials';
     const LEGACY_STORAGE_KEY = 'fieldnote_hse_surveys_v1';
     const MIGRATION_KEY = 'legacy-surveys-migrated-v1';
     const EASTER_EGG_MESSAGES = [
@@ -37,6 +38,7 @@
     let reportFormatResolver = null;
     const saveTimers = new Map();
     const photoUrls = new Map();
+    const referenceUrls = new Map();
 
     function escapeHtml(value) {
         return String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -280,6 +282,10 @@
                 if (!database.objectStoreNames.contains(META_STORE)) {
                     database.createObjectStore(META_STORE, { keyPath: 'id' });
                 }
+                if (!database.objectStoreNames.contains(MATERIAL_STORE)) {
+                    const materialStore = database.createObjectStore(MATERIAL_STORE, { keyPath: 'id' });
+                    materialStore.createIndex('surveyId', 'surveyId', { unique: false });
+                }
             };
             request.onsuccess = () => {
                 request.result.onversionchange = () => request.result.close();
@@ -333,11 +339,49 @@
 
     function deleteSurveyRecord(id) {
         return new Promise((resolve, reject) => {
-            const transaction = db.transaction(SURVEY_STORE, 'readwrite');
+            const transaction = db.transaction([SURVEY_STORE, MATERIAL_STORE], 'readwrite');
             transaction.objectStore(SURVEY_STORE).delete(id);
+            const materials = transaction.objectStore(MATERIAL_STORE);
+            const request = materials.index('surveyId').openCursor(IDBKeyRange.only(id));
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                cursor.delete();
+                cursor.continue();
+            };
             transaction.oncomplete = () => resolve();
             transaction.onerror = () => reject(transaction.error || new Error('Eliminazione non riuscita'));
             transaction.onabort = () => reject(transaction.error || new Error('Eliminazione interrotta'));
+        });
+    }
+
+    function getReferenceMaterials(surveyId) {
+        return new Promise((resolve, reject) => {
+            const transaction = db.transaction(MATERIAL_STORE, 'readonly');
+            const request = transaction.objectStore(MATERIAL_STORE).index('surveyId').getAll(IDBKeyRange.only(surveyId));
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('Lettura materiale di riferimento non riuscita'));
+            transaction.onabort = () => reject(transaction.error || new Error('Lettura materiale di riferimento interrotta'));
+        });
+    }
+
+    function writeReferenceMaterial(material) {
+        return new Promise((resolve, reject) => {
+            const transaction = db.transaction(MATERIAL_STORE, 'readwrite');
+            transaction.objectStore(MATERIAL_STORE).put(material);
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error || new Error('Salvataggio materiale non riuscito'));
+            transaction.onabort = () => reject(transaction.error || new Error('Salvataggio materiale interrotto'));
+        });
+    }
+
+    function deleteReferenceMaterial(id) {
+        return new Promise((resolve, reject) => {
+            const transaction = db.transaction(MATERIAL_STORE, 'readwrite');
+            transaction.objectStore(MATERIAL_STORE).delete(id);
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error || new Error('Eliminazione materiale non riuscita'));
+            transaction.onabort = () => reject(transaction.error || new Error('Eliminazione materiale interrotta'));
         });
     }
 
@@ -356,7 +400,7 @@
         return { id: newId('counter'), name, value };
     }
 
-    function makePoint(code, startedAt = localDateTime()) {
+    function makePoint(code, startedAt = localDateTime(), customFieldTemplate = []) {
         const sequenceMatch = /^P(\d+)$/i.exec(code);
         return {
             id: newId('point'),
@@ -369,6 +413,11 @@
             utmNorthing: '',
             note: '',
             photos: [],
+            customFields: customFieldTemplate.map((label) => ({
+                id: newId('custom-field'),
+                label,
+                value: ''
+            })),
             extrasEnabled: false,
             counters: [],
             exposureTime: '',
@@ -474,6 +523,18 @@
             survey.safetyProfile = safetyProfile;
             changed = true;
         }
+        const hadCustomFieldTemplate = Array.isArray(survey.customFieldTemplate);
+        const customFieldTemplate = hadCustomFieldTemplate
+            ? Array.from(new Set(survey.customFieldTemplate
+                .filter((label) => typeof label === 'string')
+                .map((label) => label.trim())
+                .filter(Boolean)))
+            : [];
+        if (!hadCustomFieldTemplate
+            || JSON.stringify(survey.customFieldTemplate) !== JSON.stringify(customFieldTemplate)) {
+            survey.customFieldTemplate = customFieldTemplate;
+            changed = true;
+        }
         (survey.points || []).forEach((point) => {
             const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
             const hasStoredUtm = ['32632', '32633'].includes(epsg)
@@ -513,6 +574,21 @@
                 point.photos = [];
                 changed = true;
             }
+            if (!Array.isArray(point.customFields)) {
+                point.customFields = [];
+                changed = true;
+            }
+            point.customFields = point.customFields.map((field) => {
+                const source = field && typeof field === 'object' ? field : {};
+                const normalized = {
+                    id: String(source.id || newId('custom-field')),
+                    label: String(source.label ?? source.key ?? ''),
+                    value: String(source.value ?? '')
+                };
+                if (source.id !== normalized.id || source.label !== normalized.label
+                    || source.value !== normalized.value || source.key !== undefined) changed = true;
+                return normalized;
+            });
             point.photos.forEach((photo) => {
                 if (!photo || typeof photo !== 'object') {
                     throw new Error('Una foto nell’archivio locale non è valida');
@@ -708,6 +784,8 @@
         $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Sposta in Archivio';
         setView(true);
         renderPoints();
+        renderReferenceMaterials(survey.id)
+            .catch((error) => reportError('Caricamento materiale di riferimento non riuscito', error));
         window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
@@ -735,6 +813,7 @@
 
     function renderHome() {
         currentSurveyId = null;
+        clearReferenceUrls();
         $('headerSubtitle').textContent = 'Sopralluoghi sul campo · Offline';
         setView(false);
         renderSurveyList();
@@ -744,6 +823,66 @@
     function photoObjectUrl(photo) {
         if (!photoUrls.has(photo.id)) photoUrls.set(photo.id, URL.createObjectURL(photo.blob));
         return photoUrls.get(photo.id);
+    }
+
+    function clearReferenceUrls() {
+        for (const url of referenceUrls.values()) URL.revokeObjectURL(url);
+        referenceUrls.clear();
+    }
+
+    async function renderReferenceMaterials(surveyId) {
+        const materials = await getReferenceMaterials(surveyId);
+        if (currentSurveyId !== surveyId) return;
+        clearReferenceUrls();
+        const container = $('referenceMaterialList');
+        container.innerHTML = materials.map((material) => {
+            const url = URL.createObjectURL(material.blob);
+            referenceUrls.set(material.id, url);
+            return `
+                <div class="reference-item">
+                    <a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(material.label || material.name)}</a>
+                    <button type="button" class="button-danger" data-action="reference-delete" data-reference-id="${escapeHtml(material.id)}">Elimina</button>
+                </div>
+            `;
+        }).join('') || '<p class="custom-field-empty">Nessun file di riferimento caricato.</p>';
+    }
+
+    async function addReferenceMaterials(files) {
+        const survey = getCurrentSurvey();
+        if (!survey || !files.length) return;
+        const largeFiles = files.filter((file) => file.size > 15 * 1024 * 1024);
+        $('referenceMaterialWarning').classList.toggle('hidden', largeFiles.length === 0);
+        if (largeFiles.length && !await confirmAction(
+            `${largeFiles.map((file) => file.name).join(', ')} supera 15 MB. I file occupano memoria locale nel browser; vuoi continuare?`,
+            'File di riferimento molto pesante'
+        )) return;
+
+        const label = $('referenceMaterialLabel').value.trim();
+        const validFiles = files.filter((file) => {
+            const extension = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase();
+            return file.type === 'application/pdf' || file.type === 'image/png' || file.type === 'image/jpeg'
+                || ['pdf', 'png', 'jpg', 'jpeg'].includes(extension);
+        });
+        if (validFiles.length !== files.length) showToast('Sono accettati solo file PNG, JPG e PDF');
+        for (const file of validFiles) {
+            const extension = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase();
+            const type = ['application/pdf', 'image/png', 'image/jpeg'].includes(file.type)
+                ? file.type
+                : extension === 'pdf' ? 'application/pdf'
+                    : extension === 'png' ? 'image/png' : 'image/jpeg';
+            const blob = file.type === type ? file : new Blob([file], { type });
+            await writeReferenceMaterial({
+                id: newId('reference'),
+                surveyId: survey.id,
+                label: label || file.name,
+                name: file.name,
+                type,
+                blob,
+                createdAt: Date.now()
+            });
+        }
+        await renderReferenceMaterials(survey.id);
+        if (validFiles.length) showToast(`${validFiles.length} ${validFiles.length === 1 ? 'file aggiunto' : 'file aggiunti'} al materiale di riferimento`);
     }
 
     function cleanPhotoUrls() {
@@ -870,6 +1009,17 @@
                 </div>
             </div>
         `).join('');
+        const customFields = (point.customFields || []).map((field) => `
+            <div class="custom-field-row">
+                <label class="field-label">Etichetta (Chiave)
+                    <input class="form-control" type="text" value="${escapeHtml(field.label)}" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" data-custom-field="label" placeholder="Es. Quota p.c.">
+                </label>
+                <label class="field-label">Valore
+                    <input class="form-control" type="text" value="${escapeHtml(field.value)}" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" data-custom-field="value" placeholder="Es. 245.30 m">
+                </label>
+                <button type="button" class="button-danger" data-action="custom-field-delete" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" aria-label="Rimuovi campo personalizzato">×</button>
+            </div>
+        `).join('');
         const photos = (point.photos || []).map((photo) => `
             <article class="photo-card">
                 <img class="photo-preview" src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
@@ -910,6 +1060,20 @@
                     <textarea class="form-control" rows="3" data-point-id="${pointId}" data-point-field="note" placeholder="Osservazioni dell’elemento...">${escapeHtml(point.note)}</textarea>
                 </label>
 
+                <section class="custom-fields">
+                    <div class="section-heading">
+                        <div>
+                            <h3 class="extra-title">Campi personalizzati</h3>
+                            <p class="muted-text">Etichette modello: ${(survey.customFieldTemplate || []).length}</p>
+                        </div>
+                    </div>
+                    <div class="custom-field-list">${customFields || '<p class="custom-field-empty">Nessun campo personalizzato aggiunto.</p>'}</div>
+                    <div class="custom-fields-actions">
+                        <button type="button" class="button-secondary" data-action="custom-field-add" data-point-id="${pointId}">+ Aggiungi campo</button>
+                        <button type="button" class="button-secondary" data-action="save-custom-field-template" data-point-id="${pointId}">Salva etichette come modello del sopralluogo</button>
+                    </div>
+                </section>
+
                 <section class="point-photos">
                     <div class="section-heading">
                         <h3>Foto</h3>
@@ -934,13 +1098,6 @@
                             <button type="button" class="button-secondary" data-action="counter-add" data-point-id="${pointId}">+ Aggiungi contatore</button>
                         </div>
                     </div>
-                    ${survey.category !== 'sicurezza' ? `
-                        <div class="extra-tool">
-                            <label class="field-label">Tempo esposizione / utilizzo
-                                <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 1h 30m oppure 45 min">
-                            </label>
-                        </div>
-                    ` : ''}
                 </section>
             </article>
         `;
@@ -1007,7 +1164,7 @@
         const survey = getCurrentSurvey();
         if (!survey) return;
         survey.points = survey.points || [];
-        const point = makePoint(nextPointCode(survey.points));
+        const point = makePoint(nextPointCode(survey.points), localDateTime(), survey.customFieldTemplate || []);
         if (isNoiseVibrationSurvey(survey)) point.startedAt = '';
         survey.points.push(point);
         renderPoints();
@@ -1194,7 +1351,7 @@
             'Condizione_Fase_Lavoro', 'Rumore_Rilevato', 'Inizio_Rumore', 'Fine_Rumore',
             'Durata_Rumore', 'Rif_File_Misura_Fonometro', 'Vibrazioni_Rilevate', 'Tipo_Vibrazione',
             'Inizio_Vibrazioni', 'Fine_Vibrazioni', 'Durata_Vibrazioni', 'Rif_File_Misura_Accelerometro',
-            'Note', 'Contatori', 'File_Foto'
+            'Note', 'Contatori', 'Campi_personalizzati', 'File_Foto'
         ];
         const rows = (survey.points || []).map((point) => {
             const start = (point.startedAt || '').split('T');
@@ -1221,7 +1378,7 @@
                 specialProfile ? (point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo') : '',
                 specialProfile ? point.equipmentRef : '',
                 specialProfile ? point.operatorRole : '',
-                point.exposureTime || '',
+                survey.category === 'sicurezza' ? (point.exposureTime || '') : '',
                 specialProfile ? point.workCondition : '',
                 specialProfile ? (point.noiseEnabled ? 'Sì' : 'No') : '',
                 specialProfile ? point.noiseStartedAt : '',
@@ -1238,6 +1395,10 @@
                 specialProfile ? point.vibrationReference : '',
                 point.note,
                 counters,
+                (point.customFields || [])
+                    .filter((field) => field.label.trim())
+                    .map((field) => `${field.label.trim()}: ${field.value}`)
+                    .join(' | '),
                 (point.photos || []).map((photo) => photo.name).join(' | ')
             ].map(csvCell).join(';');
         });
@@ -1571,6 +1732,9 @@
                     <figcaption>${escapeHtml(photo.name)}</figcaption>
                 </figure>
             `));
+            const customFields = (point.customFields || [])
+                .filter((field) => field.label.trim())
+                .map((field) => `<tr><th>${escapeHtml(field.label.trim())}</th><td>${escapeHtml(field.value || '—')}</td></tr>`);
             const specialRows = specialProfile ? `
                 <tr><th>Tipo</th><td>${point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo'}</td></tr>
                 <tr><th>Modello / Targa / Matricola</th><td>${escapeHtml(point.equipmentRef || '—')}</td></tr>
@@ -1603,12 +1767,13 @@
                     <h3>${escapeHtml(point.code || 'Elemento')}</h3>
                     <table class="report-table"><tbody>
                         ${specialProfile ? '' : `<tr><th>Inizio / fine</th><td>${escapeHtml(point.startedAt || '—')} / ${escapeHtml(point.endedAt || '—')}</td></tr>`}
-                        <tr><th>Tempo di esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>
+                        ${survey.category === 'sicurezza' ? `<tr><th>Tempo di esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>` : ''}
                         <tr><th>Coordinate UTM</th><td>${escapeHtml(coordinateText)}</td></tr>
                         ${specialRows}
                         <tr><th>Contatori</th><td>${counters}</td></tr>
                         <tr><th>Note</th><td>${escapeHtml(point.note || '—')}</td></tr>
                     </tbody></table>
+                    ${customFields.length ? `<table class="report-table report-custom-fields"><tbody>${customFields.join('')}</tbody></table>` : ''}
                     ${photos.length ? `<div class="report-photos">${photos.join('')}</div>` : ''}
                 </article>
             `;
@@ -1707,6 +1872,15 @@ h2{margin-top:22px}
             return;
         }
 
+        if (target.dataset.customField) {
+            const point = findPoint(survey, target.dataset.pointId);
+            const field = point?.customFields?.find((item) => item.id === target.dataset.customFieldId);
+            if (!field) return;
+            field[target.dataset.customField] = target.value;
+            scheduleSave(survey);
+            return;
+        }
+
         if (target.dataset.counterField) {
             const point = findPoint(survey, target.dataset.pointId);
             const counter = point?.counters?.find((item) => item.id === target.dataset.counterId);
@@ -1785,6 +1959,38 @@ h2{margin-top:22px}
             markSafetyEnd(pointId, button.dataset.timeField);
         } else if (action === 'get-gps') {
             await requestCoordinates(pointId);
+        } else if (action === 'custom-field-add') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            point.customFields = point.customFields || [];
+            const field = { id: newId('custom-field'), label: '', value: '' };
+            point.customFields.push(field);
+            renderPoints();
+            scheduleSave(survey);
+            document.querySelector(`[data-custom-field-id="${CSS.escape(field.id)}"][data-custom-field="label"]`)?.focus();
+        } else if (action === 'custom-field-delete') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            point.customFields = (point.customFields || []).filter((field) => field.id !== button.dataset.customFieldId);
+            renderPoints();
+            scheduleSave(survey);
+        } else if (action === 'save-custom-field-template') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            const labels = Array.from(new Set((point.customFields || [])
+                .map((field) => field.label.trim())
+                .filter(Boolean)));
+            if (!labels.length) {
+                showToast('Aggiungi almeno un’etichetta prima di salvare il modello');
+                return;
+            }
+            survey.customFieldTemplate = labels;
+            renderPoints();
+            scheduleSave(survey);
+            showToast(`Modello del sopralluogo salvato (${labels.length} ${labels.length === 1 ? 'etichetta' : 'etichette'})`);
         } else if (action === 'counter-add') {
             const survey = getCurrentSurvey();
             const point = findPoint(survey, pointId);
@@ -1836,6 +2042,14 @@ h2{margin-top:22px}
             if (photo && await confirmAction(`Vuoi scaricare la foto "${photo.name}"?`, 'Conferma download')) {
                 downloadBlob(photo.blob, sanitizePhotoFilename(photo.name));
             }
+        } else if (action === 'reference-delete') {
+            const materialId = button.dataset.referenceId;
+            await deleteReferenceMaterial(materialId);
+            const url = referenceUrls.get(materialId);
+            if (url) URL.revokeObjectURL(url);
+            referenceUrls.delete(materialId);
+            if (currentSurveyId) await renderReferenceMaterials(currentSurveyId);
+            showToast('Materiale di riferimento eliminato');
         }
     }
 
@@ -1875,6 +2089,13 @@ h2{margin-top:22px}
             .catch((error) => reportError('Salvataggio prima del rientro non riuscito', error));
     });
     $('btnAddPoint').addEventListener('click', addPoint);
+    $('referenceMaterialInput').addEventListener('change', (event) => {
+        const input = event.target;
+        const files = Array.from(input.files || []);
+        input.value = '';
+        addReferenceMaterials(files)
+            .catch((error) => reportError('Caricamento materiale di riferimento non riuscito', error));
+    });
     $('btnExportData').addEventListener('click', async () => {
         try {
             await flushPendingSaves();
