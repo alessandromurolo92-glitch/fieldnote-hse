@@ -25,7 +25,7 @@
                 </div>
             </div>
             <div class="header-actions">
-                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v1.9</span>
+                <span id="appVersion" class="version-badge" aria-label="Versione applicazione">v2.0</span>
                 <span id="saveIndicator" class="hidden save-indicator">Salvato</span>
                 <button id="btnDeleteSurvey" class="hidden header-button" type="button">Elimina</button>
             </div>
@@ -42,7 +42,7 @@
                     <p class="muted-text">Raccogli dati, note, coordinate e foto anche senza connessione.</p>
                 </div>
                 <div class="home-actions">
-                    <button id="btnBackupJson" class="button-secondary" type="button">Salva backup completo</button>
+                    <button id="btnBackupJson" class="button-secondary" type="button">Backup dati rilevati (.json)</button>
                     <label class="button-secondary json-import-picker">
                         Carica backup / file
                         <input id="importJsonInput" class="hidden" type="file" accept="application/json,.json">
@@ -54,12 +54,6 @@
             <nav class="survey-tabs" aria-label="Sezioni sopralluoghi">
                 <button class="filter-chip filter-active" type="button" data-survey-view="active">Sopralluoghi</button>
                 <button class="filter-chip" type="button" data-survey-view="archive">Archivio</button>
-            </nav>
-
-            <nav id="surveyCategoryFilters" class="filter-bar" aria-label="Filtra sopralluoghi">
-                <button class="filter-chip filter-active" type="button" data-filter="all">Tutti</button>
-                <button class="filter-chip" type="button" data-filter="ambiente">Ambiente</button>
-                <button class="filter-chip" type="button" data-filter="sicurezza">Sicurezza</button>
             </nav>
 
             <div id="surveyList" class="survey-list"></div>
@@ -82,12 +76,6 @@
                 <div class="field-grid survey-fields">
                     <label class="field-label">Nome sopralluogo
                         <input id="surveyName" class="form-control" type="text" data-survey-field="name" maxlength="160" placeholder="Es. Ditta Rossi - Rumore">
-                    </label>
-                    <label class="field-label">Categoria
-                        <select id="surveyCategory" class="form-control" data-survey-field="category">
-                            <option value="ambiente">Ambiente</option>
-                            <option value="sicurezza">Sicurezza</option>
-                        </select>
                     </label>
                     <label class="field-label">Data sopralluogo
                         <input id="surveyDate" class="form-control" type="date" data-survey-field="date">
@@ -114,11 +102,15 @@
                     </div>
                     <p id="referenceMaterialWarning" class="reference-warning hidden" role="status">File superiore a 15 MB: verifica lo spazio disponibile nel browser.</p>
                     <div id="referenceMaterialList" class="reference-list"></div>
+                    <label class="field-label">Istruzioni / Note operative per il campo
+                        <textarea id="surveyInstructions" class="form-control" rows="5" placeholder="Contatti, indicazioni e checklist da consultare durante il rilievo..."></textarea>
+                    </label>
+                    <p class="muted-text">File e istruzioni restano su questo dispositivo e sono esclusi da CSV, ZIP e backup JSON.</p>
                 </section>
             </section>
             <div class="survey-actions">
                 <button id="btnExportData" class="button-primary" type="button">Esporta Dati</button>
-                <button id="btnExportJson" class="button-secondary" type="button">Copia per PC (.json)</button>
+                <button id="btnExportJson" class="button-secondary" type="button">Dati + foto (.json)</button>
                 <button id="btnExportReport" class="button-secondary" type="button">Esporta Report</button>
                 <button id="btnArchiveSurvey" class="button-secondary" type="button">Sposta in Archivio</button>
             </div>
@@ -126,7 +118,7 @@
             <div class="section-heading points-heading">
                 <div>
                     <h2 class="section-title">Punti di rilievo</h2>
-                    <p class="muted-text">Ogni punto ha orari, GPS, note, foto e strumenti extra indipendenti.</p>
+                    <p class="muted-text">Crea una scheda su misura con dati, orari, conteggi e riferimenti.</p>
                 </div>
                 <button id="btnAddPoint" class="button-primary" type="button">+ Aggiungi punto</button>
             </div>
@@ -145,26 +137,13 @@
             <div class="section-heading">
                 <div>
                     <h2 id="newSurveyTitle" class="section-title">Nuovo sopralluogo</h2>
-                    <p class="muted-text">Scegli un nome libero e una categoria macro.</p>
+                    <p class="muted-text">Dai un nome al sopralluogo e costruisci liberamente ogni punto.</p>
                 </div>
                 <button type="button" class="icon-button" data-action="close-new-survey" aria-label="Chiudi">✕</button>
             </div>
             <form id="newSurveyForm" class="modal-form">
                 <label class="field-label">Nome sopralluogo
                     <input id="newSurveyName" class="form-control" type="text" required maxlength="160" placeholder="Es. Ditta Rossi - Rumore">
-                </label>
-                <label class="field-label">Categoria
-                    <select id="newSurveyCategory" class="form-control">
-                        <option value="ambiente">Ambiente</option>
-                        <option value="sicurezza">Sicurezza</option>
-                    </select>
-                </label>
-                <label id="newSurveySafetyProfileWrap" class="field-label hidden">Scheda Sicurezza
-                    <select id="newSurveySafetyProfile" class="form-control">
-                        <option value="generic">Generico</option>
-                        <option value="noise-vibration">Rumore + Vibrazioni (Mezzi / Utensili)</option>
-                    </select>
-                    <span class="muted-text">La scheda dedicata registra separatamente tempi e riferimenti di rumore e vibrazioni.</span>
                 </label>
                 <div class="modal-actions">
                     <button type="button" class="button-secondary" data-action="close-new-survey">Annulla</button>

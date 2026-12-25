@@ -173,6 +173,36 @@
         return highest + 1;
     }
 
+    function blockPhotoFilename(point, block, blockIndex, sequence) {
+        const pointCode = sanitizeSegment(point.code).replace(/^P(\d+)$/i, (_, number) => `P${number.padStart(2, '0')}`);
+        const blockCode = `B${String(blockIndex + 1).padStart(2, '0')}`;
+        return `${pointCode}_${blockCode}_${sanitizeSegment(block.label || block.type)}_${sequence}.jpg`;
+    }
+
+    function surveyPhotoEntries(survey) {
+        return (survey.points || []).flatMap((point) => [
+            ...(point.photos || []).map((photo) => ({ point, block: null, photo, photos: point.photos })),
+            ...(point.blocks || []).flatMap((block) =>
+                (block.photos || []).map((photo) => ({ point, block, photo, photos: block.photos }))
+            )
+        ]);
+    }
+
+    function findSurveyPhoto(survey, photoId) {
+        return surveyPhotoEntries(survey).find((entry) => entry.photo.id === photoId);
+    }
+
+    function nextUniqueBlockPhoto(point, block, blockIndex, survey) {
+        const usedNames = new Set(surveyPhotoEntries(survey).map(({ photo }) => String(photo.name || '').toLowerCase()));
+        let sequence = nextPhotoSequence(block);
+        let name = blockPhotoFilename(point, block, blockIndex, sequence);
+        while (usedNames.has(name.toLowerCase())) {
+            sequence += 1;
+            name = blockPhotoFilename(point, block, blockIndex, sequence);
+        }
+        return { name, sequence };
+    }
+
     function nextPointCode(points) {
         const highest = (points || []).reduce((max, point) => {
             const match = /^P(\d+)$/i.exec(point.code || '');
@@ -407,35 +437,23 @@
             code,
             sequence: sequenceMatch ? Number(sequenceMatch[1]) : null,
             startedAt,
-            endedAt: '',
             epsg: '',
             utmEasting: '',
             utmNorthing: '',
             note: '',
             photos: [],
+            blockSchemaVersion: 1,
+            blocks: customFieldTemplate.map((label) => ({
+                id: newId('block'),
+                type: 'measure',
+                label,
+                value: ''
+            })),
             customFields: customFieldTemplate.map((label) => ({
                 id: newId('custom-field'),
                 label,
                 value: ''
             })),
-            extrasEnabled: false,
-            counters: [],
-            exposureTime: '',
-            safetyType: 'mezzo',
-            equipmentRef: '',
-            operatorRole: '',
-            workCondition: '',
-            noiseEnabled: false,
-            noiseStartedAt: '',
-            noiseEndedAt: '',
-            noiseDuration: '',
-            noiseReference: '',
-            vibrationEnabled: false,
-            vibrationType: 'hav',
-            vibrationStartedAt: '',
-            vibrationEndedAt: '',
-            vibrationDuration: '',
-            vibrationReference: ''
         };
     }
 
@@ -503,6 +521,8 @@
                 caption: photo.caption || '',
                 createdAt: photo.createdAt || new Date().toISOString()
             }));
+            delete firstPoint.blocks;
+            delete firstPoint.blockSchemaVersion;
         }
 
         if (legacy.committente) {
@@ -516,6 +536,10 @@
 
     function normalizeSurveySchema(survey) {
         let changed = false;
+        if (typeof survey.instructions !== 'string') {
+            survey.instructions = '';
+            changed = true;
+        }
         const safetyProfile = survey.category === 'sicurezza' && survey.safetyProfile === 'noise-vibration'
             ? 'noise-vibration'
             : 'generic';
@@ -657,6 +681,100 @@
                 point.vibrationType = 'hav';
                 changed = true;
             }
+            if (!Array.isArray(point.blocks)) {
+                const blocks = (point.customFields || []).map((field) => ({
+                    id: newId('block'),
+                    type: 'measure',
+                    label: String(field.label || ''),
+                    value: String(field.value || '')
+                }));
+                (point.counters || []).forEach((counter) => blocks.push({
+                    id: newId('block'),
+                    type: 'status',
+                    label: String(counter.name || 'Conteggio'),
+                    mode: 'count',
+                    count: Number(counter.value) || 0
+                }));
+                const legacyDurations = [
+                    ['Tempo di esposizione', point.exposureTime, '', '', ''],
+                    ['Rumore', '', point.noiseStartedAt, point.noiseEndedAt, point.noiseDuration],
+                    ['Vibrazioni', '', point.vibrationStartedAt, point.vibrationEndedAt, point.vibrationDuration]
+                ];
+                legacyDurations.forEach(([label, value, start, end, duration]) => {
+                    if (value || start || end || duration) {
+                        blocks.push({
+                            id: newId('block'),
+                            type: 'duration',
+                            label,
+                            start: start || '',
+                            end: end || '',
+                            duration: duration || value || ''
+                        });
+                    }
+                });
+                [['File fonometro', point.noiseReference], ['File accelerometro', point.vibrationReference]]
+                    .forEach(([label, value]) => {
+                        if (value) blocks.push({
+                            id: newId('block'),
+                            type: 'reference',
+                            label,
+                            value
+                        });
+                    });
+                if (point.noiseEnabled || point.vibrationEnabled) {
+                    if (point.noiseEnabled) blocks.push({
+                        id: newId('block'), type: 'status', label: 'Rumore rilevato', mode: 'status', status: 'OK'
+                    });
+                    if (point.vibrationEnabled) blocks.push({
+                        id: newId('block'), type: 'measure', label: 'Tipo vibrazione',
+                        value: point.vibrationType === 'wbv' ? 'WBV' : 'HAV'
+                    });
+                }
+                point.blocks = blocks;
+                changed = true;
+            }
+            point.blocks = point.blocks.map((source) => {
+                const block = source && typeof source === 'object' ? source : {};
+                const type = ['measure', 'duration', 'status', 'reference'].includes(block.type)
+                    ? block.type : 'measure';
+                const normalized = {
+                    ...block,
+                    id: String(block.id || newId('block')),
+                    type,
+                    label: String(block.label ?? '')
+                };
+                if (type === 'duration') {
+                    normalized.start = String(block.start ?? '');
+                    normalized.end = String(block.end ?? '');
+                    normalized.duration = String(block.duration ?? '');
+                } else if (type === 'status') {
+                    normalized.mode = block.mode === 'count' ? 'count' : 'status';
+                    normalized.count = Math.max(0, Number(block.count) || 0);
+                    normalized.status = ['OK', 'Non conforme', 'Da verificare'].includes(block.status)
+                        ? block.status : '';
+                } else {
+                    normalized.value = String(block.value ?? '');
+                }
+                normalized.notes = String(block.notes ?? '');
+                normalized.photos = Array.isArray(block.photos) ? block.photos.map((photo) => {
+                    if (!photo || typeof photo !== 'object') {
+                        throw new Error('Una foto di un blocco nell’archivio locale non è valida');
+                    }
+                    const normalizedPhoto = {
+                        ...photo,
+                        id: String(photo.id || newId('photo')),
+                        name: sanitizePhotoFilename(photo.name)
+                    };
+                    if (photo.id !== normalizedPhoto.id || photo.name !== normalizedPhoto.name) changed = true;
+                    return normalizedPhoto;
+                }) : [];
+                if (JSON.stringify(block) !== JSON.stringify(normalized)) changed = true;
+                return normalized;
+            });
+            if (point.blockSchemaVersion !== 1) {
+                point.blockSchemaVersion = 1;
+                changed = true;
+            }
         });
         return changed;
     }
@@ -732,7 +850,6 @@
             .filter((survey) => currentSurveySection === 'archive'
                 ? Boolean(survey.archivedAt)
                 : !survey.archivedAt)
-            .filter((survey) => activeFilter === 'all' || survey.category === activeFilter)
             .sort((first, second) => second.updatedAt - first.updatedAt);
         $('emptyState').classList.toggle('hidden', filtered.length > 0);
         $('emptyState').querySelector('strong').textContent = currentSurveySection === 'archive'
@@ -741,11 +858,9 @@
         $('emptyState').querySelector('p').textContent = currentSurveySection === 'archive'
             ? 'I sopralluoghi archiviati compariranno qui.'
             : 'Creane uno per iniziare a registrare elementi di rilievo.';
-        $('surveyCategoryFilters').classList.toggle('hidden', currentSurveySection === 'archive');
         list.innerHTML = filtered.map((survey) => `
-            <article class="survey-card survey-card-${survey.category === 'sicurezza' ? 'safety' : 'environment'}">
+            <article class="survey-card">
                 <button type="button" class="survey-open" data-action="open-survey" data-survey-id="${escapeHtml(survey.id)}">
-                    <span class="category-pill ${survey.category === 'sicurezza' ? 'category-safety' : 'category-environment'}">${survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente'}</span>
                     <span class="survey-card-title">${escapeHtml(survey.name || 'Sopralluogo senza nome')}</span>
                     <span class="survey-card-meta">${escapeHtml(survey.date || '')} · ${(survey.points || []).length} ${(survey.points || []).length === 1 ? 'elemento' : 'elementi'}</span>
                     ${survey.lastExportedAt ? `<span class="export-badge">Esportato · ${escapeHtml(new Date(survey.lastExportedAt).toLocaleDateString())}</span>` : ''}
@@ -755,9 +870,6 @@
             </article>
         `).join('');
 
-        document.querySelectorAll('[data-filter]').forEach((button) => {
-            button.classList.toggle('filter-active', button.dataset.filter === activeFilter);
-        });
         document.querySelectorAll('[data-survey-view]').forEach((button) => {
             button.classList.toggle('filter-active', button.dataset.surveyView === currentSurveySection);
         });
@@ -771,15 +883,13 @@
         }
         currentSurveyId = id;
         $('surveyName').value = survey.name || '';
-        $('surveyCategory').value = survey.category;
         $('surveyDate').value = survey.date || localDate();
         $('surveyNotes').value = survey.notes || '';
-        $('headerSubtitle').textContent = survey.category === 'sicurezza' ? 'Sopralluogo · Sicurezza' : 'Sopralluogo · Ambiente';
+        $('surveyInstructions').value = survey.instructions || '';
+        $('headerSubtitle').textContent = 'Scheda universale · Offline';
         $('editorTitle').textContent = survey.name || 'Sopralluogo senza nome';
-        $('surveyProfileSummary').textContent = isNoiseVibrationSurvey(survey)
-            ? 'Rumore + Vibrazioni · Mezzi / Utensili'
-            : 'Scheda generica personalizzabile per ogni attività sul campo.';
-        updateSurveyCategoryStyle(survey.category);
+        $('surveyProfileSummary').textContent = 'Rilievo universale con blocchi personalizzabili.';
+        updateSurveyCategoryStyle('ambiente');
         updateExportBadge(survey);
         $('btnArchiveSurvey').textContent = survey.archivedAt ? 'Ripristina' : 'Sposta in Archivio';
         setView(true);
@@ -887,7 +997,7 @@
 
     function cleanPhotoUrls() {
         const active = new Set(surveys.flatMap((survey) =>
-            (survey.points || []).flatMap((point) => (point.photos || []).map((photo) => photo.id))
+            surveyPhotoEntries(survey).map(({ photo }) => photo.id)
         ));
         for (const [id, url] of photoUrls) {
             if (!active.has(id)) {
@@ -953,73 +1063,97 @@
         `;
     }
 
-    function renderPoint(survey, point) {
-        const pointId = escapeHtml(point.id);
-        const isSpecialSafety = isNoiseVibrationSurvey(survey);
-        const safetyFields = survey.category === 'sicurezza'
-            ? `<label class="field-label exposure-field">Tempo di esposizione / utilizzo
-                    <input class="form-control" type="text" value="${escapeHtml(point.exposureTime || '')}" data-point-id="${pointId}" data-point-field="exposureTime" placeholder="Es. 2h 30m oppure 45 min">
-                    <span class="field-hint">Durata complessiva dell’esposizione, distinta dai campioni strumentali.</span>
-                </label>`
-            : '';
-        const safetyIdentity = isSpecialSafety ? `
-            <section class="safety-identity">
-                <div class="field-grid">
-                    <label class="field-label">Tipo
-                        <select class="form-control" data-point-id="${pointId}" data-point-field="safetyType">
-                            <option value="mezzo" ${point.safetyType === 'mezzo' ? 'selected' : ''}>Mezzo</option>
-                            <option value="utensile" ${point.safetyType === 'utensile' ? 'selected' : ''}>Utensile</option>
+    function renderBlock(pointId, block) {
+        const blockId = escapeHtml(block.id);
+        const blockPhotos = (block.photos || []).map((photo) => `
+            <article class="photo-card block-photo-card">
+                <a class="block-photo-preview-link" href="${photoObjectUrl(photo)}" target="_blank" rel="noopener" aria-label="Apri anteprima ${escapeHtml(photo.name)}">
+                    <img class="photo-preview" src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
+                </a>
+                <label class="field-label" for="block-photo-name-${escapeHtml(photo.id)}">Nome file (.jpg)</label>
+                <input id="block-photo-name-${escapeHtml(photo.id)}" class="form-control photo-name" type="text" value="${escapeHtml(photo.name)}" data-photo-name="${escapeHtml(photo.id)}" autocomplete="off">
+                <div class="photo-actions">
+                    <button type="button" class="button-secondary" data-action="download-photo" data-point-id="${pointId}" data-block-id="${blockId}" data-photo-id="${escapeHtml(photo.id)}">Scarica</button>
+                    <button type="button" class="button-danger" data-action="delete-photo" data-point-id="${pointId}" data-block-id="${blockId}" data-photo-id="${escapeHtml(photo.id)}">Rimuovi</button>
+                </div>
+            </article>
+        `).join('');
+        const blockExtras = `
+            <details class="block-extras" ${(block.notes || blockPhotos) ? 'open' : ''}>
+                <summary>+ Nota blocco · + Foto blocco</summary>
+                <div class="block-extras-content">
+                    <label class="field-label">Nota del blocco
+                        <textarea class="form-control" rows="2" maxlength="1000" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="notes" placeholder="Nota breve riferita solo a questo blocco...">${escapeHtml(block.notes || '')}</textarea>
+                    </label>
+                    <section class="block-photo-section">
+                        <label class="button-secondary photo-picker">
+                            Aggiungi o scatta foto blocco
+                            <input class="hidden" type="file" accept="image/*" capture="environment" multiple data-block-photo-input="${pointId}" data-block-id="${blockId}">
+                        </label>
+                        <div class="block-photo-grid">${blockPhotos || '<p class="empty-photos">Nessuna foto associata al blocco.</p>'}</div>
+                    </section>
+                </div>
+            </details>
+        `;
+        let fields = '';
+        if (block.type === 'measure') {
+            fields = `
+                <label class="field-label">Valore
+                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="Es. 245.30 m">
+                </label>`;
+        } else if (block.type === 'duration') {
+            fields = `
+                <label class="field-label">Inizio
+                    <input class="form-control" type="datetime-local" value="${escapeHtml(block.start)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="start">
+                </label>
+                <label class="field-label">Fine
+                    <span class="field-inline">
+                        <input class="form-control" type="datetime-local" value="${escapeHtml(block.end)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="end">
+                        <button type="button" class="button-secondary" data-action="mark-block-end" data-point-id="${pointId}" data-block-id="${blockId}">Segna fine</button>
+                    </span>
+                </label>
+                <label class="field-label">Durata
+                    <input class="form-control" type="text" value="${escapeHtml(block.duration)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="duration" placeholder="Calcolata o inserita a mano">
+                </label>`;
+        } else if (block.type === 'status') {
+            fields = block.mode === 'count'
+                ? `<div class="block-counter">
+                        <button type="button" class="button-secondary" data-action="block-count-step" data-delta="-1" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Diminuisci">−</button>
+                        <output class="counter-value" data-block-count="${blockId}">${Number(block.count) || 0}</output>
+                        <button type="button" class="button-primary" data-action="block-count-step" data-delta="1" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Aumenta">+</button>
+                    </div>
+                    <button type="button" class="button-secondary block-mode-toggle" data-action="block-mode-toggle" data-point-id="${pointId}" data-block-id="${blockId}">Usa stato</button>`
+                : `<label class="field-label">Stato
+                        <select class="form-control" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="status">
+                            <option value="" ${block.status ? '' : 'selected'}>Seleziona...</option>
+                            <option value="OK" ${block.status === 'OK' ? 'selected' : ''}>OK</option>
+                            <option value="Non conforme" ${block.status === 'Non conforme' ? 'selected' : ''}>Non conforme</option>
+                            <option value="Da verificare" ${block.status === 'Da verificare' ? 'selected' : ''}>Da verificare</option>
                         </select>
                     </label>
-                    <label class="field-label">Modello / Targa / Matricola
-                        <input class="form-control" type="text" value="${escapeHtml(point.equipmentRef)}" data-point-id="${pointId}" data-point-field="equipmentRef" placeholder="Es. modello, targa o matricola">
+                    <button type="button" class="button-secondary block-mode-toggle" data-action="block-mode-toggle" data-point-id="${pointId}" data-block-id="${blockId}">Usa contatore</button>`;
+        } else {
+            fields = `
+                <label class="field-label">Codice / ID
+                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="Es. MIS_04">
+                </label>`;
+        }
+        return `
+            <section class="universal-block universal-block-${escapeHtml(block.type)}">
+                <div class="block-fields">
+                    <label class="field-label">Etichetta
+                        <input class="form-control" type="text" value="${escapeHtml(block.label)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="label" placeholder="Es. Quota p.c.">
                     </label>
-                    <label class="field-label">Operatore / Mansione
-                        <input class="form-control" type="text" value="${escapeHtml(point.operatorRole)}" data-point-id="${pointId}" data-point-field="operatorRole" placeholder="Es. operatore escavatore">
-                    </label>
-                    ${safetyFields}
-                    <label class="field-label field-wide">Condizione / Fase di lavoro
-                        <input class="form-control" type="text" value="${escapeHtml(point.workCondition)}" data-point-id="${pointId}" data-point-field="workCondition" placeholder="Es. guida su sterrato, taglio, minimo, carico">
-                    </label>
+                    ${fields}
                 </div>
+                <button type="button" class="button-danger block-delete" data-action="block-delete" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Rimuovi blocco">×</button>
+                ${blockExtras}
             </section>
-        ` : '';
-        const commonTimes = isSpecialSafety ? '' : `
-            <label class="field-label">Data/ora inizio
-                <input class="form-control" type="datetime-local" value="${escapeHtml(point.startedAt)}" data-point-id="${pointId}" data-point-field="startedAt">
-            </label>
-            <label class="field-label">Ora fine
-                <span class="field-inline">
-                    <input class="form-control" type="datetime-local" value="${escapeHtml(point.endedAt)}" data-point-id="${pointId}" data-point-field="endedAt">
-                    <button type="button" class="button-secondary" data-action="mark-end" data-point-id="${pointId}">Segna fine</button>
-                </span>
-            </label>
         `;
-        const counters = (point.counters || []).map((counter) => `
-            <div class="counter-card">
-                <label class="field-label">Nome contatore
-                    <input class="form-control" type="text" value="${escapeHtml(counter.name)}" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" data-counter-field="name" placeholder="Es. Veicoli leggeri">
-                </label>
-                <div class="counter-controls">
-                    <button type="button" class="button-secondary" data-action="counter-down" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" aria-label="Diminuisci contatore">−1</button>
-                    <output class="counter-value" data-counter-value="${escapeHtml(counter.id)}">${Number(counter.value) || 0}</output>
-                    <button type="button" class="button-primary" data-action="counter-up" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}">+1</button>
-                    <button type="button" class="button-secondary" data-action="counter-reset" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}">Reset</button>
-                    <button type="button" class="button-danger counter-delete" data-action="counter-delete" data-point-id="${pointId}" data-counter-id="${escapeHtml(counter.id)}" aria-label="Elimina contatore">×</button>
-                </div>
-            </div>
-        `).join('');
-        const customFields = (point.customFields || []).map((field) => `
-            <div class="custom-field-row">
-                <label class="field-label">Etichetta (Chiave)
-                    <input class="form-control" type="text" value="${escapeHtml(field.label)}" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" data-custom-field="label" placeholder="Es. Quota p.c.">
-                </label>
-                <label class="field-label">Valore
-                    <input class="form-control" type="text" value="${escapeHtml(field.value)}" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" data-custom-field="value" placeholder="Es. 245.30 m">
-                </label>
-                <button type="button" class="button-danger" data-action="custom-field-delete" data-point-id="${pointId}" data-custom-field-id="${escapeHtml(field.id)}" aria-label="Rimuovi campo personalizzato">×</button>
-            </div>
-        `).join('');
+    }
+
+    function renderPoint(survey, point) {
+        const pointId = escapeHtml(point.id);
         const photos = (point.photos || []).map((photo) => `
             <article class="photo-card">
                 <img class="photo-preview" src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
@@ -1031,49 +1165,37 @@
                 </div>
             </article>
         `).join('');
-
+        const createdAt = String(point.startedAt || '').replace('T', ' ');
         return `
             <article class="point-card" data-point-card="${pointId}">
                 <div class="point-heading">
-                    <div>
-                        <label class="field-label" for="point-code-${pointId}">Codice elemento</label>
-                        <input id="point-code-${pointId}" class="form-control point-code" type="text" value="${escapeHtml(point.code)}" data-point-id="${pointId}" data-point-field="code" maxlength="40">
-                    </div>
-                    <button type="button" class="button-danger" data-action="delete-point" data-point-id="${pointId}">Elimina elemento</button>
+                    <label class="field-label point-title-label" for="point-code-${pointId}">ID / Titolo del punto
+                        <input id="point-code-${pointId}" class="form-control point-code" type="text" value="${escapeHtml(point.code)}" data-point-id="${pointId}" data-point-field="code" maxlength="80">
+                    </label>
+                    <button type="button" class="button-danger" data-action="delete-point" data-point-id="${pointId}">Elimina punto</button>
                 </div>
-
-                <div class="field-grid">
-                    ${commonTimes}
-                    ${safetyFields && !isSpecialSafety ? safetyFields : ''}
+                <div class="point-meta">
+                    <span>Creato: ${escapeHtml(createdAt || '—')}</span>
                     <div class="utm-readout" data-utm-for="${pointId}" role="status">${escapeHtml(utmReadoutText(point))}</div>
+                    <button type="button" class="button-secondary gps-button" data-action="get-gps" data-point-id="${pointId}">Acquisisci coordinate GPS</button>
                 </div>
-                <button type="button" class="button-secondary gps-button" data-action="get-gps" data-point-id="${pointId}">Acquisisci coordinate GPS</button>
-                ${safetyIdentity}
-                ${isSpecialSafety ? `
-                    <div class="safety-samples">
-                        ${renderSafetySampleSection(pointId, point, 'noise')}
-                        ${renderSafetySampleSection(pointId, point, 'vibration')}
-                    </div>
-                ` : ''}
-
                 <label class="field-label">Note libere
                     <textarea class="form-control" rows="3" data-point-id="${pointId}" data-point-field="note" placeholder="Osservazioni dell’elemento...">${escapeHtml(point.note)}</textarea>
                 </label>
-
-                <section class="custom-fields">
-                    <div class="section-heading">
-                        <div>
-                            <h3 class="extra-title">Campi personalizzati</h3>
-                            <p class="muted-text">Etichette modello: ${(survey.customFieldTemplate || []).length}</p>
-                        </div>
-                    </div>
-                    <div class="custom-field-list">${customFields || '<p class="custom-field-empty">Nessun campo personalizzato aggiunto.</p>'}</div>
-                    <div class="custom-fields-actions">
-                        <button type="button" class="button-secondary" data-action="custom-field-add" data-point-id="${pointId}">+ Aggiungi campo</button>
-                        <button type="button" class="button-secondary" data-action="save-custom-field-template" data-point-id="${pointId}">Salva etichette come modello del sopralluogo</button>
+                <section class="universal-blocks">
+                    <h3 class="extra-title">Blocchi del punto</h3>
+                    <div class="universal-block-list">${(point.blocks || []).map((block) => renderBlock(pointId, block)).join('')
+                        || '<p class="custom-field-empty">Nessun blocco aggiunto.</p>'}</div>
+                    <div class="add-block-bar">
+                        <select class="form-control" aria-label="Tipo di blocco da aggiungere" data-block-type-picker="${pointId}">
+                            <option value="measure">Dato / Misura</option>
+                            <option value="duration">Durata / Orario</option>
+                            <option value="status">Conteggio / Stato</option>
+                            <option value="reference">Riferimento</option>
+                        </select>
+                        <button type="button" class="button-secondary" data-action="block-add" data-point-id="${pointId}">+ Aggiungi blocco</button>
                     </div>
                 </section>
-
                 <section class="point-photos">
                     <div class="section-heading">
                         <h3>Foto</h3>
@@ -1083,21 +1205,7 @@
                         </label>
                     </div>
                     <p class="muted-text">Le immagini vengono compresse in JPEG sul dispositivo, senza watermark.</p>
-                    <div class="photo-grid">${photos || '<p class="empty-photos">Nessuna foto allegata a questo elemento.</p>'}</div>
-                </section>
-
-                <label class="extra-toggle">
-                    <input type="checkbox" data-point-id="${pointId}" data-point-field="extrasEnabled" ${point.extrasEnabled ? 'checked' : ''}>
-                    <span><strong>Strumenti extra (opzionali)</strong><small>Attivali solo quando servono per questo elemento.</small></span>
-                </label>
-                <section class="extra-tools ${point.extrasEnabled ? '' : 'hidden'}" data-extra-panel="${pointId}">
-                    <div class="extra-tool">
-                        <h3 class="extra-title">Contatori rapidi</h3>
-                        <div class="counter-list">${counters || '<p class="empty-counters">Nessun contatore aggiunto.</p>'}</div>
-                        <div>
-                            <button type="button" class="button-secondary" data-action="counter-add" data-point-id="${pointId}">+ Aggiungi contatore</button>
-                        </div>
-                    </div>
+                    <div class="photo-grid">${photos || '<p class="empty-photos">Nessuna foto allegata a questo punto.</p>'}</div>
                 </section>
             </article>
         `;
@@ -1128,6 +1236,25 @@
         }
     }
 
+    function makeBlock(type) {
+        const block = { id: newId('block'), type, label: '', notes: '', photos: [] };
+        if (type === 'duration') Object.assign(block, { start: '', end: '', duration: '' });
+        else if (type === 'status') Object.assign(block, { mode: 'count', count: 0, status: '' });
+        else Object.assign(block, { value: '' });
+        return block;
+    }
+
+    function calculatedDuration(start, end) {
+        if (!start || !end) return '';
+        const elapsed = new Date(end).getTime() - new Date(start).getTime();
+        if (!Number.isFinite(elapsed) || elapsed < 0) return '';
+        const minutes = Math.floor(elapsed / 60000);
+        const hours = Math.floor(minutes / 60);
+        const remainingMinutes = minutes % 60;
+        return [hours ? `${hours} h` : '', remainingMinutes ? `${remainingMinutes} min` : '']
+            .filter(Boolean).join(' ') || '0 min';
+    }
+
     async function createSurvey(event) {
         event.preventDefault();
         const name = $('newSurveyName').value.trim();
@@ -1137,16 +1264,14 @@
             return;
         }
 
-        const category = $('newSurveyCategory').value;
         const survey = {
             id: newId('survey'),
             name,
-            category,
-            safetyProfile: category === 'sicurezza' && $('newSurveySafetyProfile').value === 'noise-vibration'
-                ? 'noise-vibration'
-                : 'generic',
+            category: 'ambiente',
+            safetyProfile: 'generic',
             date: localDate(),
             notes: '',
+            instructions: '',
             points: [],
             createdAt: Date.now(),
             updatedAt: Date.now()
@@ -1155,7 +1280,6 @@
         surveys.unshift(survey);
         $('newSurveyModal').classList.add('hidden');
         $('newSurveyForm').reset();
-        updateNewSurveySafetyProfileVisibility();
         openSurvey(survey.id);
         showToast('Sopralluogo creato');
     }
@@ -1164,17 +1288,26 @@
         const survey = getCurrentSurvey();
         if (!survey) return;
         survey.points = survey.points || [];
-        const point = makePoint(nextPointCode(survey.points), localDateTime(), survey.customFieldTemplate || []);
-        if (isNoiseVibrationSurvey(survey)) point.startedAt = '';
+        const previousPoint = survey.points[survey.points.length - 1];
+        const template = (previousPoint?.blocks || []).map((block) => ({
+            type: block.type,
+            label: block.label,
+            mode: block.mode
+        }));
+        const point = makePoint(nextPointCode(survey.points), localDateTime());
+        point.blocks = template.map((block) => ({
+            id: newId('block'),
+            type: block.type,
+            label: block.label,
+            notes: '',
+            photos: [],
+            ...(block.type === 'duration' ? { start: '', end: '', duration: '' } : {}),
+            ...(block.type === 'status' ? { mode: block.mode === 'count' ? 'count' : 'status', count: 0, status: '' } : {}),
+            ...(['measure', 'reference'].includes(block.type) ? { value: '' } : {})
+        }));
         survey.points.push(point);
         renderPoints();
         scheduleSave(survey);
-    }
-
-    function updateNewSurveySafetyProfileVisibility() {
-        const isSafety = $('newSurveyCategory').value === 'sicurezza';
-        $('newSurveySafetyProfileWrap').classList.toggle('hidden', !isSafety);
-        if (!isSafety) $('newSurveySafetyProfile').value = 'generic';
     }
 
     function pointDate(point, key) {
@@ -1293,10 +1426,19 @@
         });
     }
 
-    async function addPhotos(pointId, files) {
+    async function addPhotos(pointId, files, blockId = null) {
         const survey = getCurrentSurvey();
         const point = findPoint(survey, pointId);
         if (!survey || !point || !files.length) return;
+        const block = blockId ? point.blocks?.find((item) => item.id === blockId) : null;
+        if (blockId && !block) return;
+        const photos = block ? block.photos : point.photos;
+        if (!Array.isArray(photos)) {
+            if (block) block.photos = [];
+            else point.photos = [];
+        }
+        const targetPhotos = block ? block.photos : point.photos;
+        const blockIndex = block ? point.blocks.indexOf(block) : -1;
 
         let added = 0;
         for (const file of files) {
@@ -1306,10 +1448,11 @@
             }
             try {
                 const blob = await compressImage(file);
-                const sequence = nextPhotoSequence(point);
-                point.photos.push({
+                const blockPhoto = block ? nextUniqueBlockPhoto(point, block, blockIndex, survey) : null;
+                const sequence = blockPhoto?.sequence || nextPhotoSequence(point);
+                targetPhotos.push({
                     id: newId('photo'),
-                    name: photoFilename(point, new Date(), sequence),
+                    name: blockPhoto?.name || photoFilename(point, new Date(), sequence),
                     sequence,
                     blob,
                     caption: '',
@@ -1324,7 +1467,7 @@
         if (added) {
             await saveSurvey(survey);
             renderPoints();
-            showToast(`${added} ${added === 1 ? 'foto aggiunta' : 'foto aggiunte'} all’elemento`);
+            showToast(`${added} ${added === 1 ? 'foto aggiunta' : 'foto aggiunte'} ${block ? 'al blocco' : 'al punto'}`);
         }
     }
 
@@ -1343,63 +1486,87 @@
         return `"${String(value ?? '').replace(/"/g, '""')}"`;
     }
 
+    function blockExportValue(block) {
+        if (block.type === 'duration') {
+            return [
+                block.start && `Inizio: ${block.start.replace('T', ' ')}`,
+                block.end && `Fine: ${block.end.replace('T', ' ')}`,
+                block.duration && `Durata: ${block.duration}`
+            ].filter(Boolean).join(' · ');
+        }
+        if (block.type === 'status') {
+            return block.mode === 'count' ? String(Number(block.count) || 0) : String(block.status || '');
+        }
+        return String(block.value || '');
+    }
+
     function buildSurveyCsv(survey) {
-        const headers = [
-            'Elemento', 'Data', 'Ora_Inizio', 'Ora_Fine',
-            'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Tipo_Scheda', 'Tipo',
-            'Modello_Targa_Matricola', 'Operatore_Mansione', 'Tempo_Esposizione_Utilizzo',
-            'Condizione_Fase_Lavoro', 'Rumore_Rilevato', 'Inizio_Rumore', 'Fine_Rumore',
-            'Durata_Rumore', 'Rif_File_Misura_Fonometro', 'Vibrazioni_Rilevate', 'Tipo_Vibrazione',
-            'Inizio_Vibrazioni', 'Fine_Vibrazioni', 'Durata_Vibrazioni', 'Rif_File_Misura_Accelerometro',
-            'Note', 'Contatori', 'Campi_personalizzati', 'File_Foto'
-        ];
+        const fixedHeaders = ['ID', 'Titolo', 'Ora', 'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note', 'Foto'];
+        const blockColumns = [];
+        (survey.points || []).forEach((point) => {
+            const occurrences = new Map();
+            (point.blocks || []).forEach((block) => {
+                const typeLabel = {
+                    measure: 'Dato / Misura',
+                    duration: 'Durata / Orario',
+                    status: block.mode === 'count' ? 'Conteggio' : 'Stato',
+                    reference: 'Riferimento'
+                }[block.type] || 'Blocco';
+                const label = String(block.label || '').trim();
+                const baseIdentity = `${block.type}\u0000${block.mode || ''}\u0000${label}`;
+                const occurrence = (occurrences.get(baseIdentity) || 0) + 1;
+                occurrences.set(baseIdentity, occurrence);
+                const identity = `${baseIdentity}\u0000${occurrence}`;
+                if (blockColumns.some((column) => column.identity === identity)) return;
+                blockColumns.push({
+                    identity,
+                    type: block.type,
+                    mode: block.mode,
+                    label,
+                    occurrence,
+                    header: `${typeLabel}${label ? ` · ${label}` : ''}${occurrence > 1 ? ` (${occurrence})` : ''}`
+                });
+            });
+        });
+        const blockHeaders = blockColumns.flatMap((column) => [
+            column.header,
+            `${column.header} · Nota`,
+            `${column.header} · Foto`
+        ]);
+        const headers = [...fixedHeaders, ...blockHeaders];
         const rows = (survey.points || []).map((point) => {
             const start = (point.startedAt || '').split('T');
-            const end = (point.endedAt || '').split('T');
-            const specialProfile = isNoiseVibrationSurvey(survey);
-            const counters = (point.counters || [])
-                .map((counter) => `${counter.name || 'Contatore'}: ${Number(counter.value) || 0}`)
-                .join('; ');
             const hasEasting = String(point.utmEasting ?? '').trim() !== '';
             const hasNorthing = String(point.utmNorthing ?? '').trim() !== '';
             const easting = Number(point.utmEasting);
             const northing = Number(point.utmNorthing);
+            const pointBlocks = point.blocks || [];
+            const occurrences = new Map();
+            const valuesByIdentity = new Map();
+            pointBlocks.forEach((block) => {
+                const baseIdentity = `${block.type}\u0000${block.mode || ''}\u0000${String(block.label || '').trim()}`;
+                const occurrence = (occurrences.get(baseIdentity) || 0) + 1;
+                occurrences.set(baseIdentity, occurrence);
+                valuesByIdentity.set(`${baseIdentity}\u0000${occurrence}`, block);
+            });
+            const dynamicValues = blockColumns.flatMap((column) => {
+                const block = valuesByIdentity.get(column.identity);
+                return [
+                    block ? blockExportValue(block) : '',
+                    block?.notes || '',
+                    (block?.photos || []).map((photo) => photo.name).join(' | ')
+                ];
+            });
             return [
+                point.id,
                 point.code,
-                start[0] || survey.date || '',
                 start[1] || '',
-                end[1] || '',
                 point.epsg ? String(point.epsg).replace(/^EPSG:/i, '') : '',
                 hasEasting && Number.isFinite(easting) ? easting.toFixed(2) : '',
                 hasNorthing && Number.isFinite(northing) ? northing.toFixed(2) : '',
-                survey.category === 'sicurezza'
-                    ? (specialProfile ? 'Rumore + Vibrazioni (Mezzi / Utensili)' : 'Generico')
-                    : '',
-                specialProfile ? (point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo') : '',
-                specialProfile ? point.equipmentRef : '',
-                specialProfile ? point.operatorRole : '',
-                survey.category === 'sicurezza' ? (point.exposureTime || '') : '',
-                specialProfile ? point.workCondition : '',
-                specialProfile ? (point.noiseEnabled ? 'Sì' : 'No') : '',
-                specialProfile ? point.noiseStartedAt : '',
-                specialProfile ? point.noiseEndedAt : '',
-                specialProfile ? point.noiseDuration : '',
-                specialProfile ? point.noiseReference : '',
-                specialProfile ? (point.vibrationEnabled ? 'Sì' : 'No') : '',
-                specialProfile && point.vibrationEnabled
-                    ? (point.vibrationType === 'wbv' ? 'WBV (Corpo Intero)' : 'HAV (Mano-Braccio)')
-                    : '',
-                specialProfile ? point.vibrationStartedAt : '',
-                specialProfile ? point.vibrationEndedAt : '',
-                specialProfile ? point.vibrationDuration : '',
-                specialProfile ? point.vibrationReference : '',
                 point.note,
-                counters,
-                (point.customFields || [])
-                    .filter((field) => field.label.trim())
-                    .map((field) => `${field.label.trim()}: ${field.value}`)
-                    .join(' | '),
-                (point.photos || []).map((photo) => photo.name).join(' | ')
+                (point.photos || []).map((photo) => photo.name).join(' | '),
+                ...dynamicValues
             ].map(csvCell).join(';');
         });
         return `\uFEFF${headers.map(csvCell).join(';')}\r\n${rows.join('\r\n')}`;
@@ -1418,7 +1585,7 @@
     async function exportSurveyData() {
         const survey = getCurrentSurvey();
         if (!survey) return;
-        if ((survey.points || []).some((point) => (point.photos || []).length > 0)) {
+        if (surveyPhotoEntries(survey).length > 0) {
             await exportSurveyZip();
         } else {
             await exportSurveyCsv();
@@ -1528,22 +1695,20 @@
             { name: 'foto/', data: new Uint8Array(0), date: new Date() }
         ];
         const filenames = new Set();
-        for (const point of survey.points || []) {
-            for (const photo of point.photos || []) {
-                const filename = String(photo.name || '');
-                if (filename !== sanitizePhotoFilename(filename)) {
-                    throw new Error('Rinomina la foto mantenendo un nome JPEG semplice prima di esportare');
-                }
-                if (filenames.has(filename)) {
-                    throw new Error(`Rinomina la foto con un nome univoco prima di esportare: ${filename}`);
-                }
-                filenames.add(filename);
-                entries.push({
-                    name: `foto/${filename}`,
-                    data: new Uint8Array(await photo.blob.arrayBuffer()),
-                    date: new Date(photo.createdAt || Date.now())
-                });
+        for (const { photo } of surveyPhotoEntries(survey)) {
+            const filename = String(photo.name || '');
+            if (filename !== sanitizePhotoFilename(filename)) {
+                throw new Error('Rinomina la foto mantenendo un nome JPEG semplice prima di esportare');
             }
+            if (filenames.has(filename)) {
+                throw new Error(`Rinomina la foto con un nome univoco prima di esportare: ${filename}`);
+            }
+            filenames.add(filename);
+            entries.push({
+                name: `foto/${filename}`,
+                data: new Uint8Array(await photo.blob.arrayBuffer()),
+                date: new Date(photo.createdAt || Date.now())
+            });
         }
         return createStoredZip(entries);
     }
@@ -1592,16 +1757,23 @@
     }
 
     async function surveyForJsonExport(survey) {
+        const exportableSurvey = { ...survey };
+        delete exportableSurvey.instructions;
+        const exportedPhotos = (photos) => Promise.all((photos || []).map(async (photo) => ({
+            ...photo,
+            blob: {
+                type: photo.blob.type || 'image/jpeg',
+                base64: await blobToBase64(photo.blob)
+            }
+        })));
         return {
-            ...survey,
-            points: await Promise.all((survey.points || []).map(async (point) => ({
+            ...exportableSurvey,
+            points: await Promise.all((exportableSurvey.points || []).map(async (point) => ({
                 ...point,
-                photos: await Promise.all((point.photos || []).map(async (photo) => ({
-                    ...photo,
-                    blob: {
-                        type: photo.blob.type || 'image/jpeg',
-                        base64: await blobToBase64(photo.blob)
-                    }
+                photos: await exportedPhotos(point.photos),
+                blocks: await Promise.all((point.blocks || []).map(async (block) => ({
+                    ...block,
+                    photos: await exportedPhotos(block.photos)
                 })))
             })))
         };
@@ -1675,8 +1847,7 @@
                 if (!sourcePoint || typeof sourcePoint !== 'object') {
                     throw new Error('Un elemento del JSON non è valido');
                 }
-                const point = { ...sourcePoint, photos: [] };
-                point.photos = (Array.isArray(sourcePoint.photos) ? sourcePoint.photos : []).map((sourcePhoto) => {
+                const decodePhoto = (sourcePhoto) => {
                     if (!sourcePhoto || typeof sourcePhoto !== 'object') throw new Error('Una foto nel JSON non è valida');
                     const encoded = sourcePhoto.blob;
                     const blob = encoded instanceof Blob
@@ -1688,7 +1859,18 @@
                         name: sanitizePhotoFilename(sourcePhoto.name),
                         blob
                     };
-                });
+                };
+                const point = { ...sourcePoint, photos: [] };
+                point.photos = (Array.isArray(sourcePoint.photos) ? sourcePoint.photos : []).map(decodePhoto);
+                if (Array.isArray(sourcePoint.blocks)) {
+                    point.blocks = sourcePoint.blocks.map((sourceBlock) => {
+                        if (!sourceBlock || typeof sourceBlock !== 'object') throw new Error('Un blocco nel JSON non è valido');
+                        return {
+                            ...sourceBlock,
+                            photos: (Array.isArray(sourceBlock.photos) ? sourceBlock.photos : []).map(decodePhoto)
+                        };
+                    });
+                }
                 return point;
             }),
             createdAt: Number(source.createdAt) || Date.now(),
@@ -1719,39 +1901,40 @@
     }
 
     async function buildReportMarkup(survey, photoSource) {
-        const category = survey.category === 'sicurezza' ? 'Sicurezza' : 'Ambiente';
-        const categoryClass = survey.category === 'sicurezza' ? 'report-safety' : 'report-environment';
-        const specialProfile = isNoiseVibrationSurvey(survey);
         const points = await Promise.all((survey.points || []).map(async (point) => {
-            const counters = (point.counters || [])
-                .map((counter) => `${escapeHtml(counter.name || 'Contatore')}: ${Number(counter.value) || 0}`)
-                .join('; ') || '—';
             const photos = await Promise.all((point.photos || []).map(async (photo) => `
                 <figure class="report-photo">
                     <img src="${escapeHtml(await photoSource(photo))}" alt="${escapeHtml(photo.name)}">
                     <figcaption>${escapeHtml(photo.name)}</figcaption>
                 </figure>
             `));
-            const customFields = (point.customFields || [])
-                .filter((field) => field.label.trim())
-                .map((field) => `<tr><th>${escapeHtml(field.label.trim())}</th><td>${escapeHtml(field.value || '—')}</td></tr>`);
-            const specialRows = specialProfile ? `
-                <tr><th>Tipo</th><td>${point.safetyType === 'utensile' ? 'Utensile' : 'Mezzo'}</td></tr>
-                <tr><th>Modello / Targa / Matricola</th><td>${escapeHtml(point.equipmentRef || '—')}</td></tr>
-                <tr><th>Operatore / Mansione</th><td>${escapeHtml(point.operatorRole || '—')}</td></tr>
-                <tr><th>Condizione / Fase di lavoro</th><td>${escapeHtml(point.workCondition || '—')}</td></tr>
-                <tr><th>Rumore rilevato</th><td>${point.noiseEnabled ? 'Sì' : 'No'}</td></tr>
-                <tr><th>Inizio Rumore</th><td>${escapeHtml(point.noiseStartedAt || '—')}</td></tr>
-                <tr><th>Fine Rumore</th><td>${escapeHtml(point.noiseEndedAt || '—')}</td></tr>
-                <tr><th>Durata Rumore</th><td>${escapeHtml(point.noiseDuration || '—')}</td></tr>
-                <tr><th>Rif. file / misura fonometro</th><td>${escapeHtml(point.noiseReference || '—')}</td></tr>
-                <tr><th>Vibrazioni rilevate</th><td>${point.vibrationEnabled ? 'Sì' : 'No'}</td></tr>
-                <tr><th>Tipo vibrazione</th><td>${point.vibrationEnabled ? (point.vibrationType === 'wbv' ? 'WBV (Corpo Intero)' : 'HAV (Mano-Braccio)') : '—'}</td></tr>
-                <tr><th>Inizio Vibrazioni</th><td>${escapeHtml(point.vibrationStartedAt || '—')}</td></tr>
-                <tr><th>Fine Vibrazioni</th><td>${escapeHtml(point.vibrationEndedAt || '—')}</td></tr>
-                <tr><th>Durata Vibrazioni</th><td>${escapeHtml(point.vibrationDuration || '—')}</td></tr>
-                <tr><th>Rif. file / misura accelerometro</th><td>${escapeHtml(point.vibrationReference || '—')}</td></tr>
-            ` : '';
+            const blocks = await Promise.all((point.blocks || []).map(async (block) => {
+                const typeLabel = {
+                    measure: 'Dato / Misura',
+                    duration: 'Durata / Orario',
+                    status: block.mode === 'count' ? 'Conteggio' : 'Stato',
+                    reference: 'Riferimento'
+                }[block.type] || 'Blocco';
+                const photos = await Promise.all((block.photos || []).map(async (photo) => {
+                    const source = escapeHtml(await photoSource(photo));
+                    return `
+                        <figure class="report-block-photo">
+                            <a href="${source}" target="_blank" rel="noopener">
+                                <img src="${source}" alt="${escapeHtml(photo.name)}">
+                            </a>
+                            <figcaption>${escapeHtml(photo.name)}</figcaption>
+                        </figure>
+                    `;
+                }));
+                const details = [
+                    block.notes ? `<p class="report-block-note"><strong>Nota blocco:</strong> ${escapeHtml(block.notes)}</p>` : '',
+                    photos.length ? `<div class="report-block-photos">${photos.join('')}</div>` : ''
+                ].filter(Boolean).join('');
+                return `
+                    <tr><th>${escapeHtml(typeLabel)}${block.label ? ` · ${escapeHtml(block.label)}` : ''}</th><td>${escapeHtml(blockExportValue(block) || '—')}</td></tr>
+                    ${details ? `<tr class="report-block-detail"><th>Nota / Foto blocco</th><td>${details}</td></tr>` : ''}
+                `;
+            }));
             const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
             const zone = epsg.slice(-2);
             const easting = Number(point.utmEasting);
@@ -1763,26 +1946,22 @@
                 ? `UTM ${zone}N · E ${Math.round(easting)} m · N ${Math.round(northing)} m · EPSG:${epsg}`
                 : '—';
             return `
-                <article class="report-point ${survey.category === 'sicurezza' ? 'report-point-safety' : 'report-point-environment'}">
+                <article class="report-point">
                     <h3>${escapeHtml(point.code || 'Elemento')}</h3>
                     <table class="report-table"><tbody>
-                        ${specialProfile ? '' : `<tr><th>Inizio / fine</th><td>${escapeHtml(point.startedAt || '—')} / ${escapeHtml(point.endedAt || '—')}</td></tr>`}
-                        ${survey.category === 'sicurezza' ? `<tr><th>Tempo di esposizione / utilizzo</th><td>${escapeHtml(point.exposureTime || '—')}</td></tr>` : ''}
+                        <tr><th>Ora di creazione</th><td>${escapeHtml(String(point.startedAt || '—').replace('T', ' '))}</td></tr>
                         <tr><th>Coordinate UTM</th><td>${escapeHtml(coordinateText)}</td></tr>
-                        ${specialRows}
-                        <tr><th>Contatori</th><td>${counters}</td></tr>
+                        ${blocks.join('')}
                         <tr><th>Note</th><td>${escapeHtml(point.note || '—')}</td></tr>
                     </tbody></table>
-                    ${customFields.length ? `<table class="report-table report-custom-fields"><tbody>${customFields.join('')}</tbody></table>` : ''}
                     ${photos.length ? `<div class="report-photos">${photos.join('')}</div>` : ''}
                 </article>
             `;
         }));
         return `
-            <header class="report-header ${categoryClass}">
+            <header class="report-header">
                 <h1>${escapeHtml(survey.name || 'Sopralluogo senza nome')}</h1>
-                <p><strong>${category}</strong> · ${escapeHtml(survey.date || '—')}</p>
-                ${specialProfile ? '<p>Rumore + Vibrazioni · Mezzi / Utensili</p>' : ''}
+                <p>${escapeHtml(survey.date || '—')}</p>
                 ${survey.notes ? `<p class="report-notes">${escapeHtml(survey.notes)}</p>` : ''}
             </header>
             <h2>Elementi / rilievi</h2>
@@ -1827,6 +2006,11 @@ h2{margin-top:22px}
 .report-photo{display:inline-block;width:210px;max-width:48%;margin:0 10px 10px 0;vertical-align:top;page-break-inside:avoid}
 .report-photo img{display:block;width:100%;height:auto;max-height:180px;object-fit:contain}
 .report-photo figcaption{font-size:11px;overflow-wrap:anywhere}
+.report-block-note{white-space:pre-wrap;margin-bottom:6px}
+.report-block-photos{display:flex;flex-wrap:wrap;gap:6px}
+.report-block-photo{display:inline-block;width:88px;margin:0;vertical-align:top;page-break-inside:avoid}
+.report-block-photo img{display:block;width:100%;height:64px;object-fit:cover}
+.report-block-photo figcaption{font-size:9px;overflow-wrap:anywhere}
 </style>
 </head>
 <body><main class="report-document">${markup}</main></body>
@@ -1852,6 +2036,12 @@ h2{margin-top:22px}
         const survey = getCurrentSurvey();
         if (!survey) return;
 
+        if (target.id === 'surveyInstructions') {
+            survey.instructions = target.value;
+            scheduleSave(survey);
+            return;
+        }
+
         if (target.dataset.surveyField) {
             const field = target.dataset.surveyField;
             survey[field] = target.value;
@@ -1867,6 +2057,23 @@ h2{margin-top:22px}
                     : 'Scheda generica personalizzabile per ogni attività sul campo.';
                 updateSurveyCategoryStyle(target.value);
                 renderPoints();
+            }
+            scheduleSave(survey);
+            return;
+        }
+
+        if (target.dataset.blockField) {
+            const point = findPoint(survey, target.dataset.pointId);
+            const block = point?.blocks?.find((item) => item.id === target.dataset.blockId);
+            if (!block) return;
+            block[target.dataset.blockField] = target.value;
+            if (block.type === 'duration' && ['start', 'end'].includes(target.dataset.blockField)) {
+                const duration = calculatedDuration(block.start, block.end);
+                if (duration) block.duration = duration;
+                const durationInput = document.querySelector(
+                    `[data-point-id="${CSS.escape(point.id)}"][data-block-id="${CSS.escape(block.id)}"][data-block-field="duration"]`
+                );
+                if (durationInput) durationInput.value = block.duration;
             }
             scheduleSave(survey);
             return;
@@ -1905,15 +2112,13 @@ h2{margin-top:22px}
 
         if (target.dataset.photoName) {
             if (event.type === 'input') return;
-            const point = (survey.points || []).find((item) =>
-                (item.photos || []).some((photo) => photo.id === target.dataset.photoName)
-            );
-            const photo = point?.photos.find((item) => item.id === target.dataset.photoName);
-            if (!photo) return;
+            const entry = findSurveyPhoto(survey, target.dataset.photoName);
+            const photo = entry?.photo;
+            if (!entry) return;
             const filename = sanitizePhotoFilename(target.value);
-            const duplicate = survey.points.some((item) => (item.photos || []).some((other) =>
+            const duplicate = surveyPhotoEntries(survey).some(({ photo: other }) =>
                 other.id !== photo.id && String(other.name || '').toLowerCase() === filename.toLowerCase()
-            ));
+            );
             if (duplicate) {
                 target.value = photo.name;
                 showToast('Questo nome è già usato da un’altra foto del sopralluogo');
@@ -1959,6 +2164,61 @@ h2{margin-top:22px}
             markSafetyEnd(pointId, button.dataset.timeField);
         } else if (action === 'get-gps') {
             await requestCoordinates(pointId);
+        } else if (action === 'block-add') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            const picker = document.querySelector(`[data-block-type-picker="${CSS.escape(pointId)}"]`);
+            if (!survey || !point || !picker) return;
+            const block = makeBlock(picker.value);
+            point.blocks = point.blocks || [];
+            point.blocks.push(block);
+            renderPoints();
+            scheduleSave(survey);
+            document.querySelector(`[data-point-id="${CSS.escape(pointId)}"][data-block-id="${CSS.escape(block.id)}"][data-block-field="label"]`)?.focus();
+        } else if (action === 'block-delete') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            if (!survey || !point) return;
+            point.blocks = (point.blocks || []).filter((block) => block.id !== button.dataset.blockId);
+            renderPoints();
+            scheduleSave(survey);
+        } else if (action === 'block-count-step') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            const block = point?.blocks?.find((item) => item.id === button.dataset.blockId);
+            if (!survey || !block || block.type !== 'status' || block.mode !== 'count') return;
+            block.count = Math.max(0, (Number(block.count) || 0) + Number(button.dataset.delta));
+            const output = document.querySelector(`[data-block-count="${CSS.escape(block.id)}"]`);
+            if (output) output.textContent = block.count;
+            scheduleSave(survey);
+        } else if (action === 'block-mode-toggle') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            const block = point?.blocks?.find((item) => item.id === button.dataset.blockId);
+            if (!survey || !block || block.type !== 'status') return;
+            block.mode = block.mode === 'count' ? 'status' : 'count';
+            block.count = 0;
+            block.status = '';
+            renderPoints();
+            scheduleSave(survey);
+        } else if (action === 'mark-block-end') {
+            const survey = getCurrentSurvey();
+            const point = findPoint(survey, pointId);
+            const block = point?.blocks?.find((item) => item.id === button.dataset.blockId);
+            if (!survey || !block || block.type !== 'duration') return;
+            block.end = localDateTime();
+            const duration = calculatedDuration(block.start, block.end);
+            if (duration) block.duration = duration;
+            const endInput = document.querySelector(
+                `[data-point-id="${CSS.escape(pointId)}"][data-block-id="${CSS.escape(block.id)}"][data-block-field="end"]`
+            );
+            const durationInput = document.querySelector(
+                `[data-point-id="${CSS.escape(pointId)}"][data-block-id="${CSS.escape(block.id)}"][data-block-field="duration"]`
+            );
+            if (endInput) endInput.value = block.end;
+            if (durationInput) durationInput.value = block.duration;
+            scheduleSave(survey);
+            showToast('Ora di fine registrata');
         } else if (action === 'custom-field-add') {
             const survey = getCurrentSurvey();
             const point = findPoint(survey, pointId);
@@ -2030,15 +2290,14 @@ h2{margin-top:22px}
             renderPoints();
         } else if (action === 'delete-photo') {
             const survey = getCurrentSurvey();
-            const point = findPoint(survey, pointId);
-            if (!point) return;
-            point.photos = point.photos.filter((photo) => photo.id !== button.dataset.photoId);
+            const entry = survey && findSurveyPhoto(survey, button.dataset.photoId);
+            if (!entry) return;
+            entry.photos.splice(entry.photos.indexOf(entry.photo), 1);
             await saveSurvey(survey);
             renderPoints();
         } else if (action === 'download-photo') {
             const survey = getCurrentSurvey();
-            const point = findPoint(survey, pointId);
-            const photo = point?.photos.find((item) => item.id === button.dataset.photoId);
+            const photo = survey && findSurveyPhoto(survey, button.dataset.photoId)?.photo;
             if (photo && await confirmAction(`Vuoi scaricare la foto "${photo.name}"?`, 'Conferma download')) {
                 downloadBlob(photo.blob, sanitizePhotoFilename(photo.name));
             }
@@ -2078,11 +2337,9 @@ h2{margin-top:22px}
     });
 
     $('btnNewSurvey').addEventListener('click', () => {
-        updateNewSurveySafetyProfileVisibility();
         $('newSurveyModal').classList.remove('hidden');
         $('newSurveyName').focus();
     });
-    $('newSurveyCategory').addEventListener('change', updateNewSurveySafetyProfileVisibility);
     $('btnBack').addEventListener('click', () => {
         flushPendingSaves()
             .then(renderHome)
@@ -2101,7 +2358,7 @@ h2{margin-top:22px}
             await flushPendingSaves();
             const survey = getCurrentSurvey();
             if (!survey) return;
-            const photoCount = (survey.points || []).reduce((total, point) => total + (point.photos || []).length, 0);
+            const photoCount = surveyPhotoEntries(survey).length;
             const message = photoCount
                 ? `Sono presenti ${photoCount} foto: vuoi scaricare il pacchetto .zip (Tabella + Foto)?`
                 : 'Nessuna foto presente: vuoi scaricare solo la tabella .csv?';
@@ -2114,7 +2371,7 @@ h2{margin-top:22px}
         try {
             await flushPendingSaves();
             const survey = getCurrentSurvey();
-            if (survey && await confirmAction(`Vuoi scaricare una copia completa del sopralluogo "${survey.name}" in formato JSON, incluse le foto?`)) {
+            if (survey && await confirmAction(`Vuoi scaricare i dati e le foto di "${survey.name}" in formato JSON? File di riferimento e istruzioni operative sono esclusi.`)) {
                 await exportSurveyJson();
             }
         } catch (error) {
@@ -2124,7 +2381,7 @@ h2{margin-top:22px}
     $('btnBackupJson').addEventListener('click', async () => {
         try {
             await flushPendingSaves();
-            if (await confirmAction(`Vuoi scaricare un backup completo in JSON di tutti i ${surveys.length} sopralluoghi, incluse le foto?`)) {
+            if (await confirmAction(`Vuoi scaricare un backup JSON dei dati e delle foto dei ${surveys.length} sopralluoghi? File di riferimento e istruzioni operative sono esclusi.`)) {
                 await exportAllSurveysJson();
             }
         } catch (error) {
@@ -2207,12 +2464,6 @@ h2{margin-top:22px}
             renderSurveyList();
             return;
         }
-        const filter = event.target.closest('[data-filter]');
-        if (filter) {
-            activeFilter = filter.dataset.filter;
-            renderSurveyList();
-            return;
-        }
         handleClick(event).catch((error) => reportError('Operazione non riuscita', error));
     });
     document.addEventListener('input', handleFieldEdit);
@@ -2230,6 +2481,15 @@ h2{margin-top:22px}
             const files = Array.from(event.target.files || []);
             event.target.value = '';
             addPhotos(pointId, files).catch((error) => reportError('Aggiunta foto non riuscita', error));
+            return;
+        }
+        if (event.target.matches('[data-block-photo-input]')) {
+            const pointId = event.target.dataset.blockPhotoInput;
+            const blockId = event.target.dataset.blockId;
+            const files = Array.from(event.target.files || []);
+            event.target.value = '';
+            addPhotos(pointId, files, blockId)
+                .catch((error) => reportError('Aggiunta foto al blocco non riuscita', error));
             return;
         }
         handleFieldEdit(event);
