@@ -1078,36 +1078,22 @@
             status: 'Conteggio / Stato',
             reference: 'Riferimento'
         };
+        const hasBlockNote = String(block.notes || '').trim().length > 0;
         const blockPhotos = (block.photos || []).map((photo) => `
             <article class="photo-card block-photo-card">
                 <a class="block-photo-preview-link" href="${photoObjectUrl(photo)}" target="_blank" rel="noopener" aria-label="Apri anteprima ${escapeHtml(photo.name)}">
                     <img class="photo-preview" src="${photoObjectUrl(photo)}" alt="${escapeHtml(photo.name)}">
                 </a>
-                <label class="field-label" for="block-photo-name-${escapeHtml(photo.id)}">Nome file (.jpg)</label>
-                <input id="block-photo-name-${escapeHtml(photo.id)}" class="form-control photo-name" type="text" value="${escapeHtml(photo.name)}" data-photo-name="${escapeHtml(photo.id)}" autocomplete="off">
+                <input id="block-photo-name-${escapeHtml(photo.id)}" class="form-control photo-name" type="text" value="${escapeHtml(photo.name)}" aria-label="Nome file della foto" data-photo-name="${escapeHtml(photo.id)}" autocomplete="off">
                 <div class="photo-actions">
                     <button type="button" class="button-secondary" data-action="download-photo" data-point-id="${pointId}" data-block-id="${blockId}" data-photo-id="${escapeHtml(photo.id)}">Scarica</button>
                     <button type="button" class="button-danger" data-action="delete-photo" data-point-id="${pointId}" data-block-id="${blockId}" data-photo-id="${escapeHtml(photo.id)}">Rimuovi</button>
                 </div>
             </article>
         `).join('');
-        const blockExtras = `
-            <details class="block-extras" ${(block.notes || blockPhotos) ? 'open' : ''}>
-                <summary>+ Nota blocco · + Foto blocco</summary>
-                <div class="block-extras-content">
-                    <label class="field-label">Nota del blocco
-                        <textarea class="form-control" rows="2" maxlength="1000" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="notes" placeholder="Nota breve riferita solo a questo blocco...">${escapeHtml(block.notes || '')}</textarea>
-                    </label>
-                    <section class="block-photo-section">
-                        <label class="button-secondary photo-picker">
-                            Aggiungi o scatta foto blocco
-                            <input class="hidden" type="file" accept="image/*" capture="environment" multiple data-block-photo-input="${pointId}" data-block-id="${blockId}">
-                        </label>
-                        <div class="block-photo-grid">${blockPhotos || '<p class="empty-photos">Nessuna foto associata al blocco.</p>'}</div>
-                    </section>
-                </div>
-            </details>
-        `;
+        const noteIndicator = `<span class="block-tool-indicator${hasBlockNote ? '' : ' hidden'}" data-note-indicator aria-hidden="true">1</span>`;
+        const photoCount = (block.photos || []).length;
+        const photoIndicator = `<span class="block-tool-indicator${photoCount ? '' : ' hidden'}" aria-hidden="true">${photoCount}</span>`;
         let fields = '';
         if (block.type === 'measure') {
             fields = `
@@ -1156,7 +1142,15 @@
             <section class="universal-block universal-block-${escapeHtml(block.type)}">
                 <div class="block-header">
                     <span class="block-type-badge">${blockTypes[block.type] || blockTypes.measure}</span>
-                    <button type="button" class="button-danger block-delete" data-action="block-delete" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Rimuovi blocco">×</button>
+                    <div class="block-actions">
+                        <button type="button" class="block-tool-button" data-action="block-note-toggle" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="${hasBlockNote ? 'Apri o chiudi la nota del blocco' : 'Aggiungi nota al blocco'}" aria-expanded="${hasBlockNote ? 'true' : 'false'}" title="Nota del blocco">
+                            <span aria-hidden="true">💬</span>${noteIndicator}
+                        </button>
+                        <button type="button" class="block-tool-button" data-action="block-photo-open" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Aggiungi foto al blocco" title="Aggiungi o scatta foto">
+                            <span aria-hidden="true">📷</span>${photoIndicator}
+                        </button>
+                        <button type="button" class="button-danger block-delete" data-action="block-delete" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Rimuovi blocco">×</button>
+                    </div>
                 </div>
                 <div class="block-fields">
                     <label class="field-label">Etichetta
@@ -1172,7 +1166,13 @@
                     </label>
                     ${fields}
                 </div>
-                ${blockExtras}
+                ${blockPhotos ? `<div class="block-photo-grid">${blockPhotos}</div>` : ''}
+                <details class="block-note-editor" ${hasBlockNote ? 'open' : ''}>
+                    <label class="field-label">Nota del blocco
+                        <textarea class="form-control" rows="2" maxlength="1000" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="notes" placeholder="Nota breve riferita solo a questo blocco...">${escapeHtml(block.notes || '')}</textarea>
+                    </label>
+                </details>
+                <input class="hidden" type="file" accept="image/*" capture="environment" multiple data-block-photo-input="${pointId}" data-block-id="${blockId}">
             </section>
         `;
     }
@@ -1525,38 +1525,41 @@
         return String(block.value || '');
     }
 
+    function blockCsvLabel(block) {
+        const label = String(block.label || '').trim();
+        if (label) return label;
+        return {
+            measure: 'Dato / Misura',
+            duration: 'Durata / Orario',
+            status: 'Conteggio / Stato',
+            reference: 'Riferimento'
+        }[block.type] || 'Blocco';
+    }
+
+    function blockCsvValue(block) {
+        if (block.type !== 'duration') return blockExportValue(block);
+        const interval = [block.start, block.end].filter(Boolean).map((value) => value.replace('T', ' ')).join(' - ');
+        const duration = block.duration ? `(${block.duration})` : '';
+        return [interval, duration].filter(Boolean).join(' ');
+    }
+
     function buildSurveyCsv(survey) {
-        const fixedHeaders = ['ID', 'Titolo', 'Ora', 'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note', 'Foto'];
-        const blockColumns = [];
+        const fixedHeaders = ['Titolo', 'Ora', 'EPSG', 'UTM_Est_m', 'UTM_Nord_m', 'Note_Punto', 'Foto_Punto'];
+        const columnsByLabel = new Map();
         (survey.points || []).forEach((point) => {
-            const occurrences = new Map();
             (point.blocks || []).forEach((block) => {
-                const typeLabel = {
-                    measure: 'Dato / Misura',
-                    duration: 'Durata / Orario',
-                    status: block.mode === 'count' ? 'Conteggio' : 'Stato',
-                    reference: 'Riferimento'
-                }[block.type] || 'Blocco';
-                const label = String(block.label || '').trim();
-                const baseIdentity = `${block.type}\u0000${block.mode || ''}\u0000${label}`;
-                const occurrence = (occurrences.get(baseIdentity) || 0) + 1;
-                occurrences.set(baseIdentity, occurrence);
-                const identity = `${baseIdentity}\u0000${occurrence}`;
-                if (blockColumns.some((column) => column.identity === identity)) return;
-                blockColumns.push({
-                    identity,
-                    type: block.type,
-                    mode: block.mode,
-                    label,
-                    occurrence,
-                    header: `${typeLabel}${label ? ` · ${label}` : ''}${occurrence > 1 ? ` (${occurrence})` : ''}`
-                });
+                const label = blockCsvLabel(block);
+                const column = columnsByLabel.get(label) || { label, hasNote: false, hasPhoto: false };
+                column.hasNote ||= String(block.notes || '').trim().length > 0;
+                column.hasPhoto ||= (block.photos || []).length > 0;
+                columnsByLabel.set(label, column);
             });
         });
+        const blockColumns = Array.from(columnsByLabel.values());
         const blockHeaders = blockColumns.flatMap((column) => [
-            column.header,
-            `${column.header} · Nota`,
-            `${column.header} · Foto`
+            column.label,
+            ...(column.hasNote ? [`${column.label}_Nota`] : []),
+            ...(column.hasPhoto ? [`${column.label}_Foto`] : [])
         ]);
         const headers = [...fixedHeaders, ...blockHeaders];
         const rows = (survey.points || []).map((point) => {
@@ -1565,25 +1568,21 @@
             const hasNorthing = String(point.utmNorthing ?? '').trim() !== '';
             const easting = Number(point.utmEasting);
             const northing = Number(point.utmNorthing);
-            const pointBlocks = point.blocks || [];
-            const occurrences = new Map();
-            const valuesByIdentity = new Map();
-            pointBlocks.forEach((block) => {
-                const baseIdentity = `${block.type}\u0000${block.mode || ''}\u0000${String(block.label || '').trim()}`;
-                const occurrence = (occurrences.get(baseIdentity) || 0) + 1;
-                occurrences.set(baseIdentity, occurrence);
-                valuesByIdentity.set(`${baseIdentity}\u0000${occurrence}`, block);
+            const blocksByLabel = new Map();
+            (point.blocks || []).forEach((block) => {
+                const label = blockCsvLabel(block);
+                const blocks = blocksByLabel.get(label) || [];
+                blocks.push(block);
+                blocksByLabel.set(label, blocks);
             });
             const dynamicValues = blockColumns.flatMap((column) => {
-                const block = valuesByIdentity.get(column.identity);
-                return [
-                    block ? blockExportValue(block) : '',
-                    block?.notes || '',
-                    (block?.photos || []).map((photo) => photo.name).join(' | ')
-                ];
+                const blocks = blocksByLabel.get(column.label) || [];
+                const values = [blocks.map(blockCsvValue).filter((value) => String(value).trim()).join(' | ')];
+                if (column.hasNote) values.push(blocks.map((block) => block.notes || '').filter((value) => String(value).trim()).join(' | '));
+                if (column.hasPhoto) values.push(blocks.flatMap((block) => block.photos || []).map((photo) => photo.name).join(' | '));
+                return values;
             });
             return [
-                point.id,
                 point.code,
                 start[1] || '',
                 point.epsg ? String(point.epsg).replace(/^EPSG:/i, '') : '',
@@ -1952,12 +1951,11 @@
                     `;
                 }));
                 const details = [
-                    block.notes ? `<p class="report-block-note"><strong>Nota blocco:</strong> ${escapeHtml(block.notes)}</p>` : '',
+                    block.notes ? `<p class="report-block-note"><strong>Nota:</strong> ${escapeHtml(block.notes)}</p>` : '',
                     photos.length ? `<div class="report-block-photos">${photos.join('')}</div>` : ''
                 ].filter(Boolean).join('');
                 return `
-                    <tr><th>${escapeHtml(typeLabel)}${block.label ? ` · ${escapeHtml(block.label)}` : ''}</th><td>${escapeHtml(blockExportValue(block) || '—')}</td></tr>
-                    ${details ? `<tr class="report-block-detail"><th>Nota / Foto blocco</th><td>${details}</td></tr>` : ''}
+                    <tr><th>${escapeHtml(typeLabel)}${block.label ? ` · ${escapeHtml(block.label)}` : ''}</th><td>${escapeHtml(blockExportValue(block) || '—')}${details}</td></tr>
                 `;
             }));
             const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
@@ -2027,15 +2025,16 @@ h2{margin-top:22px}
 .report-table{width:100%;border-collapse:collapse}
 .report-table th,.report-table td{border:1px solid #cbd5e1;padding:6px;text-align:left;vertical-align:top}
 .report-table th{width:27%;background:#f1f5f9}
-.report-photos{margin-top:10px}
-.report-photo{display:inline-block;width:210px;max-width:48%;margin:0 10px 10px 0;vertical-align:top;page-break-inside:avoid}
-.report-photo img{display:block;width:100%;height:auto;max-height:180px;object-fit:contain}
-.report-photo figcaption{font-size:11px;overflow-wrap:anywhere}
+.report-photos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+.report-photo{margin:0;page-break-inside:avoid}
+.report-photo img{display:block;width:100%;height:auto;max-height:260px;object-fit:contain}
+.report-photo figcaption{font-size:11px;white-space:nowrap;overflow-wrap:normal;word-break:normal}
 .report-block-note{white-space:pre-wrap;margin-bottom:6px}
-.report-block-photos{display:flex;flex-wrap:wrap;gap:6px}
-.report-block-photo{display:inline-block;width:88px;margin:0;vertical-align:top;page-break-inside:avoid}
-.report-block-photo img{display:block;width:100%;height:64px;object-fit:cover}
-.report-block-photo figcaption{font-size:9px;overflow-wrap:anywhere}
+.report-block-photos{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
+.report-block-photo{flex:0 1 260px;width:260px;max-width:100%;margin:0;page-break-inside:avoid}
+.report-block-photo a{display:block;border:0;color:inherit;line-height:0;text-decoration:none}
+.report-block-photo img{display:block;width:100%;height:auto;max-height:220px;object-fit:contain;border:0}
+.report-block-photo figcaption{margin-top:4px;font-size:9px;white-space:nowrap;overflow-wrap:normal;word-break:normal}
 </style>
 </head>
 <body><main class="report-document">${markup}</main></body>
@@ -2096,6 +2095,16 @@ h2{margin-top:22px}
                 target.classList.remove('block-state-ok', 'block-state-review', 'block-state-nonconforming');
                 const statusClass = blockStatusClass(target.value);
                 if (statusClass) target.classList.add(statusClass);
+            }
+            if (target.dataset.blockField === 'notes') {
+                const blockCard = target.closest('.universal-block');
+                const noteButton = blockCard?.querySelector('[data-action="block-note-toggle"]');
+                const noteIndicator = blockCard?.querySelector('[data-note-indicator]');
+                const hasNote = target.value.trim().length > 0;
+                if (noteButton) {
+                    noteButton.setAttribute('aria-label', hasNote ? 'Apri o chiudi la nota del blocco' : 'Aggiungi nota al blocco');
+                }
+                if (noteIndicator) noteIndicator.classList.toggle('hidden', !hasNote);
             }
             if (block.type === 'duration' && ['start', 'end'].includes(target.dataset.blockField)) {
                 const duration = calculatedDuration(block.start, block.end);
@@ -2212,6 +2221,14 @@ h2{margin-top:22px}
             point.blocks = (point.blocks || []).filter((block) => block.id !== button.dataset.blockId);
             renderPoints();
             scheduleSave(survey);
+        } else if (action === 'block-note-toggle') {
+            const noteEditor = button.closest('.universal-block')?.querySelector('.block-note-editor');
+            if (!noteEditor) return;
+            noteEditor.open = !noteEditor.open;
+            button.setAttribute('aria-expanded', String(noteEditor.open));
+            if (noteEditor.open) noteEditor.querySelector('textarea')?.focus();
+        } else if (action === 'block-photo-open') {
+            button.closest('.universal-block')?.querySelector('[data-block-photo-input]')?.click();
         } else if (action === 'block-count-step') {
             const survey = getCurrentSurvey();
             const point = findPoint(survey, pointId);
