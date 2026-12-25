@@ -1063,8 +1063,21 @@
         `;
     }
 
+    function blockStatusClass(status) {
+        if (status === 'OK') return 'block-state-ok';
+        if (status === 'Da verificare') return 'block-state-review';
+        if (status === 'Non conforme') return 'block-state-nonconforming';
+        return '';
+    }
+
     function renderBlock(pointId, block) {
         const blockId = escapeHtml(block.id);
+        const blockTypes = {
+            measure: 'Dato / Misura',
+            duration: 'Durata / Orario',
+            status: 'Conteggio / Stato',
+            reference: 'Riferimento'
+        };
         const blockPhotos = (block.photos || []).map((photo) => `
             <article class="photo-card block-photo-card">
                 <a class="block-photo-preview-link" href="${photoObjectUrl(photo)}" target="_blank" rel="noopener" aria-label="Apri anteprima ${escapeHtml(photo.name)}">
@@ -1099,7 +1112,7 @@
         if (block.type === 'measure') {
             fields = `
                 <label class="field-label">Valore
-                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="Es. 245.30 m">
+                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="es. 24 °C, 120 cm, SN-4821">
                 </label>`;
         } else if (block.type === 'duration') {
             fields = `
@@ -1113,9 +1126,10 @@
                     </span>
                 </label>
                 <label class="field-label">Durata
-                    <input class="form-control" type="text" value="${escapeHtml(block.duration)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="duration" placeholder="Calcolata o inserita a mano">
+                    <input class="form-control" type="text" value="${escapeHtml(block.duration)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="duration" placeholder="es. 15 min, 08:30–09:15">
                 </label>`;
         } else if (block.type === 'status') {
+            const statusClass = blockStatusClass(block.status);
             fields = block.mode === 'count'
                 ? `<div class="block-counter">
                         <button type="button" class="button-secondary" data-action="block-count-step" data-delta="-1" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Diminuisci">−</button>
@@ -1124,7 +1138,7 @@
                     </div>
                     <button type="button" class="button-secondary block-mode-toggle" data-action="block-mode-toggle" data-point-id="${pointId}" data-block-id="${blockId}">Usa stato</button>`
                 : `<label class="field-label">Stato
-                        <select class="form-control" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="status">
+                        <select class="form-control ${statusClass}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="status">
                             <option value="" ${block.status ? '' : 'selected'}>Seleziona...</option>
                             <option value="OK" ${block.status === 'OK' ? 'selected' : ''}>OK</option>
                             <option value="Non conforme" ${block.status === 'Non conforme' ? 'selected' : ''}>Non conforme</option>
@@ -1135,18 +1149,29 @@
         } else {
             fields = `
                 <label class="field-label">Codice / ID
-                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="Es. MIS_04">
+                    <input class="form-control" type="text" value="${escapeHtml(block.value)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="value" placeholder="es. MIS_04, LAB-B2, Tav. 3">
                 </label>`;
         }
         return `
             <section class="universal-block universal-block-${escapeHtml(block.type)}">
+                <div class="block-header">
+                    <span class="block-type-badge">${blockTypes[block.type] || blockTypes.measure}</span>
+                    <button type="button" class="button-danger block-delete" data-action="block-delete" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Rimuovi blocco">×</button>
+                </div>
                 <div class="block-fields">
                     <label class="field-label">Etichetta
-                        <input class="form-control" type="text" value="${escapeHtml(block.label)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="label" placeholder="Es. Quota p.c.">
+                        <input class="form-control" type="text" value="${escapeHtml(block.label)}" data-point-id="${pointId}" data-block-id="${blockId}" data-block-field="label" placeholder="${
+                            block.type === 'measure'
+                                ? 'es. Temperatura, Altezza, Matricola, Diametro'
+                                : block.type === 'duration'
+                                    ? 'es. Misura strumento, Esposizione operatore, Prova'
+                                    : block.type === 'status'
+                                        ? 'es. Estintori scaduti, Chiusini danneggiati, DPI presenti'
+                                        : 'es. File fonometro, Campione lab, Tavola planimetria'
+                        }">
                     </label>
                     ${fields}
                 </div>
-                <button type="button" class="button-danger block-delete" data-action="block-delete" data-point-id="${pointId}" data-block-id="${blockId}" aria-label="Rimuovi blocco">×</button>
                 ${blockExtras}
             </section>
         `;
@@ -2067,6 +2092,11 @@ h2{margin-top:22px}
             const block = point?.blocks?.find((item) => item.id === target.dataset.blockId);
             if (!block) return;
             block[target.dataset.blockField] = target.value;
+            if (target.dataset.blockField === 'status') {
+                target.classList.remove('block-state-ok', 'block-state-review', 'block-state-nonconforming');
+                const statusClass = blockStatusClass(target.value);
+                if (statusClass) target.classList.add(statusClass);
+            }
             if (block.type === 'duration' && ['start', 'end'].includes(target.dataset.blockField)) {
                 const duration = calculatedDuration(block.start, block.end);
                 if (duration) block.duration = duration;
