@@ -35,7 +35,6 @@
     let versionTapCount = 0;
     let lastVersionTapAt = 0;
     let confirmationResolver = null;
-    let reportFormatResolver = null;
     const saveTimers = new Map();
     const photoUrls = new Map();
     const referenceUrls = new Map();
@@ -240,23 +239,6 @@
         confirmationResolver = null;
         $('confirmActionModal').classList.add('hidden');
         resolve(confirmed);
-    }
-
-    function chooseReportFormat() {
-        if (reportFormatResolver) reportFormatResolver(null);
-        $('reportFormatModal').classList.remove('hidden');
-        $('btnReportPrint').focus();
-        return new Promise((resolve) => {
-            reportFormatResolver = resolve;
-        });
-    }
-
-    function resolveReportFormat(format) {
-        if (!reportFormatResolver) return;
-        const resolve = reportFormatResolver;
-        reportFormatResolver = null;
-        $('reportFormatModal').classList.add('hidden');
-        resolve(format);
     }
 
     function nextEasterEggMessage() {
@@ -1933,13 +1915,19 @@
                 </figure>
             `));
             const blocks = await Promise.all((point.blocks || []).map(async (block) => {
+                const blockValue = String(blockExportValue(block) || '').trim();
+                const blockNote = String(block.notes || '');
+                const hasBlockNote = blockNote.trim().length > 0;
+                const blockPhotos = block.photos || [];
+                if (!blockValue && !hasBlockNote && !blockPhotos.length) return '';
+
                 const typeLabel = {
                     measure: 'Dato / Misura',
                     duration: 'Durata / Orario',
                     status: block.mode === 'count' ? 'Conteggio' : 'Stato',
                     reference: 'Riferimento'
                 }[block.type] || 'Blocco';
-                const photos = await Promise.all((block.photos || []).map(async (photo) => {
+                const photos = await Promise.all(blockPhotos.map(async (photo) => {
                     const source = escapeHtml(await photoSource(photo));
                     return `
                         <figure class="report-block-photo">
@@ -1951,11 +1939,11 @@
                     `;
                 }));
                 const details = [
-                    block.notes ? `<p class="report-block-note"><strong>Nota:</strong> ${escapeHtml(block.notes)}</p>` : '',
+                    hasBlockNote ? `<p class="report-block-note"><strong>Nota:</strong> ${escapeHtml(blockNote)}</p>` : '',
                     photos.length ? `<div class="report-block-photos">${photos.join('')}</div>` : ''
                 ].filter(Boolean).join('');
                 return `
-                    <tr><th>${escapeHtml(typeLabel)}${block.label ? ` · ${escapeHtml(block.label)}` : ''}</th><td>${escapeHtml(blockExportValue(block) || '—')}${details}</td></tr>
+                    <tr><th>${escapeHtml(typeLabel)}${block.label ? ` · ${escapeHtml(block.label)}` : ''}</th><td>${escapeHtml(blockValue || '—')}${details}</td></tr>
                 `;
             }));
             const epsg = String(point.epsg || '').replace(/^EPSG:/i, '');
@@ -1997,53 +1985,6 @@
         if (!survey) return;
         $('printReport').innerHTML = await buildReportMarkup(survey, async (photo) => photoObjectUrl(photo));
         window.print();
-    }
-
-    async function exportSurveyDoc() {
-        const survey = getCurrentSurvey();
-        if (!survey) return;
-        const markup = await buildReportMarkup(survey, async (photo) => {
-            const base64 = await blobToBase64(photo.blob);
-            return `data:${photo.blob.type || 'image/jpeg'};base64,${base64}`;
-        });
-        const documentHtml = `<!doctype html>
-<html lang="it">
-<head>
-<meta charset="utf-8">
-<title>${escapeHtml(survey.name || 'Report sopralluogo')}</title>
-<style>
-body{font-family:Arial,sans-serif;color:#17202a;margin:24px}
-h1,h2,h3{margin:0 0 10px}
-h2{margin-top:22px}
-.report-header{padding:14px;border:2px solid #118A30;margin-bottom:18px}
-.report-header.report-safety{border-color:#d97706;color:#92400e}
-.report-header.report-environment{border-color:#118A30;color:#166534}
-.report-notes{color:#17202a;white-space:pre-wrap}
-.report-point{border:1px solid #d1d5db;padding:12px;margin:0 0 14px;page-break-inside:avoid}
-.report-point-environment{border-left:4px solid #118A30}
-.report-point-safety{border-left:4px solid #d97706}
-.report-table{width:100%;border-collapse:collapse}
-.report-table th,.report-table td{border:1px solid #cbd5e1;padding:6px;text-align:left;vertical-align:top}
-.report-table th{width:27%;background:#f1f5f9}
-.report-photos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
-.report-photo{margin:0;page-break-inside:avoid}
-.report-photo img{display:block;width:100%;height:auto;max-height:260px;object-fit:contain}
-.report-photo figcaption{font-size:11px;white-space:nowrap;overflow-wrap:normal;word-break:normal}
-.report-block-note{white-space:pre-wrap;margin-bottom:6px}
-.report-block-photos{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}
-.report-block-photo{flex:0 1 260px;width:260px;max-width:100%;margin:0;page-break-inside:avoid}
-.report-block-photo a{display:block;border:0;color:inherit;line-height:0;text-decoration:none}
-.report-block-photo img{display:block;width:100%;height:auto;max-height:220px;object-fit:contain;border:0}
-.report-block-photo figcaption{margin-top:4px;font-size:9px;white-space:nowrap;overflow-wrap:normal;word-break:normal}
-</style>
-</head>
-<body><main class="report-document">${markup}</main></body>
-</html>`;
-        downloadBlob(
-            new Blob(['\uFEFF', documentHtml], { type: 'application/msword' }),
-            `${sanitizeSegment(survey.name)}_Report.doc`
-        );
-        showToast('Documento editabile scaricato');
     }
 
     async function toggleSurveyArchive() {
@@ -2456,15 +2397,10 @@ h2{margin-top:22px}
             await flushPendingSaves();
             const survey = getCurrentSurvey();
             if (!survey) return;
-            const format = await chooseReportFormat();
-            if (!format) return;
-            const isPrint = format === 'print';
-            const message = isPrint
-                ? `Vuoi aprire il report di "${survey.name}" per stamparlo o salvarlo in PDF?`
-                : `Vuoi scaricare il report di "${survey.name}" come documento editabile .doc, con le foto incorporate?`;
-            if (!await confirmAction(message, 'Conferma esportazione report')) return;
-            if (isPrint) await printSurveyReport();
-            else await exportSurveyDoc();
+            const message = `Vuoi aprire il report di "${survey.name}" per stamparlo o salvarlo in PDF?`;
+            if (await confirmAction(message, 'Conferma esportazione report')) {
+                await printSurveyReport();
+            }
         } catch (error) {
             reportError('Esportazione report non riuscita', error);
         }
@@ -2474,16 +2410,9 @@ h2{margin-top:22px}
     $('confirmActionModal').addEventListener('click', (event) => {
         if (event.target === $('confirmActionModal')) resolveActionConfirmation(false);
     });
-    $('btnReportPrint').addEventListener('click', () => resolveReportFormat('print'));
-    $('btnReportDoc').addEventListener('click', () => resolveReportFormat('doc'));
-    $('btnCancelReport').addEventListener('click', () => resolveReportFormat(null));
-    $('reportFormatModal').addEventListener('click', (event) => {
-        if (event.target === $('reportFormatModal')) resolveReportFormat(null);
-    });
     document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
         if (!$('confirmActionModal').classList.contains('hidden')) resolveActionConfirmation(false);
-        else if (!$('reportFormatModal').classList.contains('hidden')) resolveReportFormat(null);
     });
     $('btnDeleteSurvey').addEventListener('click', () => {
         const survey = getCurrentSurvey();
